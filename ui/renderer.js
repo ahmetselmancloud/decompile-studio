@@ -250,9 +250,37 @@ function appendLog(line) {
   pre.scrollTop = pre.scrollHeight;
 }
 
+function syncTitlebarEngineSummary() {
+  const llmPill = document.getElementById("llmPill");
+  const reaPill = document.getElementById("reaPill");
+  const dotLlm = document.getElementById("tbDotLlm");
+  const dotRea = document.getElementById("tbDotRea");
+  const summary = document.getElementById("tbEngineSummary");
+  const getSt = (el) => {
+    if (!el) return "stopped";
+    for (const s of ["ready", "starting", "error", "stopped"]) {
+      if (el.classList.contains(`status-${s}`)) return s;
+    }
+    return "stopped";
+  };
+  const l = getSt(llmPill);
+  const r = getSt(reaPill);
+  if (dotLlm) dotLlm.className = `engine-dot status-${l}`;
+  if (dotRea) dotRea.className = `engine-dot status-${r}`;
+  if (summary) {
+    if (l === "ready" && r === "ready") summary.textContent = "Motorlar Hazır";
+    else if (l === "error" || r === "error") summary.textContent = "Motor Hatası";
+    else if (l === "starting" || r === "starting") summary.textContent = "Başlatılıyor…";
+    else if (l === "ready" || r === "ready") summary.textContent = r === "ready" ? "REA Hazır" : "Model Hazır";
+    else summary.textContent = "Motorlar Kapalı";
+  }
+}
+
 function updatePill(pillEl, textEl, prefix, statusObj) {
+  if (!pillEl || !textEl) return;
   const s = statusObj?.status || "stopped";
-  pillEl.className = `status-pill status-${s}`;
+  pillEl.classList.remove("status-ready", "status-running", "status-starting", "status-stopped", "status-error");
+  pillEl.classList.add("status-pill", `status-${s}`);
   if (s === "ready") {
     textEl.textContent = `${prefix}: ${statusObj.detail || "Hazır"}`;
   } else if (s === "starting") {
@@ -265,6 +293,11 @@ function updatePill(pillEl, textEl, prefix, statusObj) {
   if (statusObj?.detail || statusObj?.error) {
     pillEl.title = statusObj.error || statusObj.detail;
   }
+  if (pillEl.id === "llmPill") {
+    const stopBtn = document.getElementById("btnStopEngines");
+    if (stopBtn) stopBtn.classList.toggle("hidden", s !== "ready" && s !== "starting");
+  }
+  syncTitlebarEngineSummary();
 }
 
 function assistantRoleLabel({ researchMode = false, taskMode = false } = {}) {
@@ -485,6 +518,8 @@ function syncCodeTabVisibility() {
   const observationMode = state.activeCodeTab === "observations";
   const questionMode = state.activeCodeTab === "questions";
   const panelMode = evidenceMode || observationMode || questionMode;
+  const knowledgeSplit = document.querySelector(".knowledge-split");
+  if (knowledgeSplit) knowledgeSplit.classList.toggle("hidden", panelMode);
   if (els.codeItemsList) els.codeItemsList.classList.toggle("hidden", panelMode);
   if (els.codeViewer) els.codeViewer.classList.toggle("hidden", panelMode);
   if (els.evidencePanel) els.evidencePanel.classList.toggle("hidden", !evidenceMode);
@@ -1335,6 +1370,7 @@ if (els.btnSaveAnnotation) {
           b.classList.toggle("active", b.dataset.codeTab === "evidence"),
         );
         renderCodeList();
+        window.openInspectorPanel?.();
       } else {
         alert(res?.error || "Kaydedilemedi.");
       }
@@ -1689,6 +1725,7 @@ els.btnAdbScreenshot.addEventListener("click", async () => {
       b.classList.toggle("active", b.dataset.codeTab === "evidence"),
     );
     renderCodeList();
+    window.openInspectorPanel?.();
     showTargetProgress(`Ekran görüntüsü kaydedildi: ${res.path}`);
     setTimeout(() => showTargetProgress(""), 4000);
   } catch (err) {
@@ -2108,6 +2145,7 @@ function bindWelcomeTemplateButtons(root = document) {
           b.classList.toggle("active", b.dataset.codeTab === "observations"),
         );
         renderCodeList();
+        window.openInspectorPanel?.();
         return;
       }
       sendChatMessage(btn.dataset.prompt);
@@ -2191,9 +2229,8 @@ async function activateThread(threadId) {
 
 async function closeThreadTab(threadId) {
   const thread = state.threads.find((item) => item.id === threadId);
-  const ok = window.confirm(
-    `“${thread?.title || "Sekme"}” sohbetini kapat? Mesajları ve aktivite kaydı silinecek.`,
-  );
+  const msg = `“${thread?.title || "Sekme"}” sohbetini kapat? Mesajları ve aktivite kaydı silinecek.`;
+  const ok = window.appDialogConfirm ? await window.appDialogConfirm("Sekmeyi Kapat", msg) : window.confirm(msg);
   if (!ok) return;
   try {
     const res = await api.closeThread({ threadId });
@@ -2209,7 +2246,9 @@ async function closeThreadTab(threadId) {
 }
 
 async function renameThreadPrompt(thread) {
-  const title = window.prompt("Sekme adı:", thread.title);
+  const title = window.appDialogPrompt
+    ? await window.appDialogPrompt("Sekmeyi Yeniden Adlandır", "Yeni sekme adını yaz:", thread.title)
+    : window.prompt("Sekme adı:", thread.title);
   if (title == null) return;
   const clean = title.trim().slice(0, 48);
   if (!clean) return;
@@ -2246,6 +2285,7 @@ els.btnClearChat.addEventListener("click", async () => {
   state.chatHistory = [];
   state.lastActivitySummary = "";
   els.chatFeed.innerHTML = "";
+  showWelcomeCard();
   try {
     await api.clearChat();
   } catch {
@@ -2650,12 +2690,15 @@ els.thinkingToggle.addEventListener("change", async () => {
 
 els.btnStartEngines.addEventListener("click", async () => {
   els.btnStartEngines.disabled = true;
-  els.btnStartEngines.textContent = "Başlatılıyor...";
+  const lbl = els.btnStartEngines.querySelector(".btn-label");
+  if (lbl) lbl.textContent = "Başlatılıyor…";
+  else els.btnStartEngines.textContent = "Başlatılıyor...";
   try {
     await api.startEngines();
   } finally {
     els.btnStartEngines.disabled = false;
-    els.btnStartEngines.textContent = "Motorları Yeniden Başlat";
+    if (lbl) lbl.textContent = "Yeniden Başlat";
+    else els.btnStartEngines.textContent = "Motorları Yeniden Başlat";
   }
 });
 
@@ -2746,11 +2789,13 @@ function setSelectValueIncludingCustom(select, value, suffix = " (mevcut)") {
   if (!select) return;
   const text = String(value ?? "").trim();
   if (!text) return;
-  if (!Array.from(select.options).some((opt) => opt.value === text)) {
-    const opt = document.createElement("option");
-    opt.value = text;
-    opt.textContent = `${text}${suffix}`;
-    select.appendChild(opt);
+  if (select.tagName === "SELECT" && select.options) {
+    if (!Array.from(select.options).some((opt) => opt.value === text)) {
+      const opt = document.createElement("option");
+      opt.value = text;
+      opt.textContent = `${text}${suffix}`;
+      select.appendChild(opt);
+    }
   }
   select.value = text;
 }
@@ -2786,6 +2831,9 @@ function syncEngineModeFields() {
   els.groupExternalApiKey?.classList.toggle("hidden", !external);
   els.groupExternalUrl?.classList.toggle("hidden", !external);
   els.groupExternalThinkingMode?.classList.toggle("hidden", !external);
+  document.getElementById("groupContextSize")?.classList.toggle("hidden", cli);
+  document.getElementById("groupCliBinaryPath")?.classList.toggle("hidden", !cli);
+  document.getElementById("groupModelProfiles")?.classList.toggle("hidden", !embedded);
   syncStrataControls();
 }
 
@@ -3057,8 +3105,13 @@ els.btnCloseSettings.addEventListener("click", () => {
 });
 
 els.btnSaveSettings.addEventListener("click", async () => {
+  const appearance = window.getAppearanceSettings ? window.getAppearanceSettings() : {};
   const updated = await api.saveSettings({
     engineMode: els.setEngineMode.value,
+    ...(appearance.uiTheme ? { uiTheme: appearance.uiTheme } : {}),
+    ...(typeof appearance.transparentSidebar === "boolean"
+      ? { transparentSidebar: appearance.transparentSidebar }
+      : {}),
     externalProviderPreset: els.setExternalProviderPreset?.value || "custom",
     modelPath: els.setModelPath.value,
     contextSize: Number(els.setContextSize.value),
@@ -3449,6 +3502,7 @@ async function hydrateChatState(chatState) {
 async function init() {
   const initData = await api.getInitState();
   state.settings = initData.settings;
+  window.syncAppearanceFromSettings?.(state.settings);
   state.models = initData.models || [];
   state.appVersion = initData.appVersion || "";
   applyModelIdentity(initData);
@@ -3484,9 +3538,13 @@ init().catch((err) => {
 function syncAnalysisModeUi(mode) {
   const isClean = mode === "clean-room";
   if (els.btnAnalysisModeToggle) {
-    els.btnAnalysisModeToggle.textContent = isClean ? "Clean Room" : "Deep Mod";
-    els.btnAnalysisModeToggle.classList.toggle("btn-primary", isClean);
-    els.btnAnalysisModeToggle.classList.toggle("btn-outline", !isClean);
+    els.btnAnalysisModeToggle.dataset.mode = isClean ? "clean-room" : "deep";
+    const opts = els.btnAnalysisModeToggle.querySelectorAll("[data-mode-opt]");
+    if (opts.length > 0) {
+      opts.forEach((opt) => opt.classList.toggle("active", opt.dataset.modeOpt === (isClean ? "clean-room" : "deep")));
+    } else {
+      els.btnAnalysisModeToggle.textContent = isClean ? "Clean Room" : "Deep Mod";
+    }
   }
   if (els.rebuildModeBadge) {
     els.rebuildModeBadge.textContent = isClean ? "Clean Room" : "Deep";
@@ -3705,7 +3763,7 @@ async function refreshInvestigationPlan() {
 }
 
 async function runPlanModuleInSubChat(itemId) {
-  if (!activePlan || state.busy) return false;
+  if (!activePlan || state.isGenerating) return false;
   const item = (activePlan.items || []).find((i) => i.id === itemId);
   if (!item) return false;
 
@@ -3714,9 +3772,9 @@ async function runPlanModuleInSubChat(itemId) {
 
   try {
     if (threadId) {
-      const switched = await api.setActiveThread({ id: threadId });
-      if (switched?.chatState) {
-        applyThreadState(switched.chatState);
+      const switched = await api.setActiveThread({ threadId });
+      if (switched?.ok && switched?.chatState) {
+        applyThreadState(switched);
         await loadChatSnapshot(switched.chatState);
       } else {
         threadId = null;
@@ -3724,9 +3782,9 @@ async function runPlanModuleInSubChat(itemId) {
     }
     if (!threadId) {
       const created = await api.createThread({ title: `${idx}. ${item.title.slice(0, 28)}` });
-      if (created?.thread?.id) {
-        threadId = created.thread.id;
-        applyThreadState(created.chatState);
+      if (created?.ok && created?.activeThreadId) {
+        threadId = created.activeThreadId;
+        applyThreadState(created);
         await loadChatSnapshot(created.chatState);
       }
     }
@@ -3825,9 +3883,9 @@ planEls.btnStop?.addEventListener("click", async (ev) => {
 planEls.list?.addEventListener("click", async (ev) => {
   const openBtn = ev.target.closest("[data-plan-open]");
   if (openBtn) {
-    const res = await api.setActiveThread({ id: openBtn.dataset.planOpen });
-    if (res?.chatState) {
-      applyThreadState(res.chatState);
+    const res = await api.setActiveThread({ threadId: openBtn.dataset.planOpen });
+    if (res?.ok && res?.chatState) {
+      applyThreadState(res);
       await loadChatSnapshot(res.chatState);
     }
     return;
@@ -3856,143 +3914,461 @@ api.onEvent("session:updated", () => {
 
 refreshInvestigationPlan();
 
-// ===== Activity Rail shell (Obsidian Dark Glass) =====
-(function initActivityRailShell() {
-  const $ = (id) => document.getElementById(id);
+// ===== Desktop Shell (Appearance, Inspector, Jobs, Modals) =====
+(function initDesktopShell() {
+  "use strict";
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const body = document.body;
-  const HEADINGS = {
-    workbench: "Özellik İnceleme",
-    plan: "İnceleme Planı & Alt Sohbetler",
-  };
+  const root = document.documentElement;
+  const VALID_THEMES = ["dark", "light", "warm"];
+  const THEME_KEY = "rea-studio-theme";
+  const SIDEBAR_KEY = "rea-studio-sidebar-transparent";
+  const MODAL_IDS = ["settingsModal", "healthModal", "annotationModal", "rebuildModal", "appDialogModal"];
+  const log = (...a) => { try { console.log("[shell]", ...a); } catch {} };
+  const apiRef = () => (typeof api !== "undefined" ? api : window.reaStudio);
 
-  function switchMainView(view) {
-    if (view === "rebuild") {
-      document.getElementById("btnRebuildOpen")?.click();
-      return;
-    }
-    body.dataset.view = view;
-    document.querySelectorAll("[data-view-btn]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.viewBtn === view);
-    });
-    const heading = $("centerPanelHeading");
-    if (heading && HEADINGS[view]) heading.textContent = HEADINGS[view];
-    if (view === "plan") {
-      const drawer = (typeof planEls !== "undefined" && planEls?.drawer) || $("planDrawer");
-      if (drawer) drawer.open = true;
-    }
+  /* ---------- Appearance ---------- */
+  const storedTheme = localStorage.getItem(THEME_KEY);
+  const storedSidebar = localStorage.getItem(SIDEBAR_KEY);
+  let themeOverridden = VALID_THEMES.includes(storedTheme);
+  let sidebarOverridden = storedSidebar !== null;
+  let currentTheme = themeOverridden ? storedTheme : "dark";
+  let currentTransparent = storedSidebar === "1";
+
+  function applyTheme(theme, persist = false) {
+    if (!VALID_THEMES.includes(theme)) theme = "dark";
+    currentTheme = theme;
+    root.dataset.theme = theme;
+    $$(".theme-card[data-theme-choice]").forEach((c) =>
+      c.classList.toggle("active", c.dataset.themeChoice === theme));
+    try { apiRef()?.setTitlebarTheme?.(theme); } catch (e) { log(e); }
+    if (persist) localStorage.setItem(THEME_KEY, theme);
   }
-  window.switchMainView = switchMainView;
+  function applyTransparentSidebar(on, persist = false) {
+    currentTransparent = Boolean(on);
+    body.classList.toggle("sidebar-transparent", currentTransparent);
+    const chk = $("#chkTransparentSidebar");
+    if (chk) chk.checked = currentTransparent;
+    if (persist) localStorage.setItem(SIDEBAR_KEY, currentTransparent ? "1" : "0");
+  }
+  window.syncAppearanceFromSettings = (settings) => {
+    if (!settings) return;
+    if (!themeOverridden && VALID_THEMES.includes(settings.uiTheme)) applyTheme(settings.uiTheme);
+    if (!sidebarOverridden && typeof settings.transparentSidebar === "boolean")
+      applyTransparentSidebar(settings.transparentSidebar);
+  };
+  window.getAppearanceSettings = () => ({ uiTheme: currentTheme, transparentSidebar: currentTransparent });
 
-  const closeRightDrawer = () => body.classList.remove("right-drawer-open");
-  const isModalOpen = () =>
-    Array.from(document.querySelectorAll(".modal-backdrop")).some(
-      (m) => !m.classList.contains("hidden"),
-    );
-
-  // --- Rail & topbar bindings ---
-  document.querySelectorAll("[data-view-btn]").forEach((btn) =>
-    btn.addEventListener("click", () => switchMainView(btn.dataset.viewBtn)));
-  $("btnOpenPlanView")?.addEventListener("click", () => switchMainView("plan"));
-  $("railLogsBtn")?.addEventListener("click", () => $("btnLogsToggle")?.click());
-  $("railSettingsBtn")?.addEventListener("click", () => $("btnSettings")?.click());
-  $("btnCloseRightDrawer")?.addEventListener("click", closeRightDrawer);
-  $("llmPill")?.addEventListener("click", () => $("btnHealth")?.click());
-
-  // --- Keyboard shortcuts ---
-  window.addEventListener("keydown", (e) => {
-    if (e.ctrlKey && !e.altKey && !e.shiftKey) {
-      const map = { "1": "workbench", "2": "plan", "3": "knowledge", "4": "rebuild" };
-      if (map[e.key]) {
-        e.preventDefault();
-        switchMainView(map[e.key]);
-      } else if (e.key === ",") {
-        e.preventDefault();
-        $("btnSettings")?.click();
-      }
-    } else if (e.key === "Escape") {
-      if (!isModalOpen() && body.classList.contains("right-drawer-open")) closeRightDrawer();
-    }
+  $$(".theme-card[data-theme-choice]").forEach((card) =>
+    card.addEventListener("click", () => {
+      themeOverridden = true;
+      applyTheme(card.dataset.themeChoice, true);
+    }));
+  $("#chkTransparentSidebar")?.addEventListener("change", (e) => {
+    sidebarOverridden = true;
+    applyTransparentSidebar(e.target.checked, true);
   });
 
-  // --- Settings tabs & actions ---
-  function setSettingsTab(tab) {
-    document.querySelectorAll("[data-settings-tab]").forEach((b) =>
-      b.classList.toggle("active", b.dataset.settingsTab === tab));
-    document.querySelectorAll("[data-settings-pane]").forEach((p) => {
-      const on = p.dataset.settingsPane === tab;
+  /* ---------- Views, Left Panel & Inspector ---------- */
+  const LEFT_KEY = "rea-studio-left-collapsed";
+  const RIGHT_KEY = "rea-studio-right-collapsed";
+  const HEADINGS = { workbench: "Özellik İnceleme", plan: "İnceleme Planı & Alt Sohbetler" };
+  const toggleBtn = () => $("#btnToggleInspector");
+  const leftToggleBtn = () => $("#btnToggleLeftPanel");
+  const syncToggle = () => {
+    const inspectorOpen = body.dataset.view === "workbench" && !body.classList.contains("inspector-collapsed");
+    toggleBtn()?.classList.toggle("active", inspectorOpen || body.dataset.view === "knowledge");
+    leftToggleBtn()?.classList.toggle("active", !body.classList.contains("left-panel-collapsed"));
+  };
+  function setLeftCollapsed(collapsed, persist = false) {
+    body.classList.toggle("left-panel-collapsed", Boolean(collapsed));
+    if (persist) localStorage.setItem(LEFT_KEY, collapsed ? "1" : "0");
+    syncToggle();
+  }
+  function setInspectorCollapsed(collapsed, persist = false) {
+    body.classList.toggle("inspector-collapsed", Boolean(collapsed));
+    body.classList.toggle("right-drawer-open", !collapsed);
+    if (persist) localStorage.setItem(RIGHT_KEY, collapsed ? "1" : "0");
+    syncToggle();
+  }
+
+  function switchMainView(view) {
+    if (["workbench", "plan", "knowledge"].includes(view)) $("#rebuildModal")?.classList.add("hidden");
+    if (view === "rebuild") { $("#btnRebuildOpen")?.click(); return; }
+    body.dataset.view = view;
+    $$("[data-view-btn]").forEach((b) => b.classList.toggle("active", b.dataset.viewBtn === view));
+    const heading = $("#centerPanelHeading");
+    if (heading && HEADINGS[view]) heading.textContent = HEADINGS[view];
+    if (view === "plan") {
+      $("#planDrawer")?.classList.remove("hidden");
+      $("#planDrawer")?.classList.add("open");
+    }
+    syncToggle();
+  }
+  function openInspectorPanel() {
+    const v = body.dataset.view;
+    if (v === "workbench") {
+      setInspectorCollapsed(false, true);
+    } else if (v === "plan") {
+      switchMainView("knowledge");
+    }
+    syncToggle();
+  }
+  function closeRightDrawer() {
+    const v = body.dataset.view;
+    if (v === "workbench") setInspectorCollapsed(true, true);
+    else if (v === "knowledge") switchMainView("workbench");
+    syncToggle();
+  }
+  window.switchMainView = switchMainView;
+  window.openInspectorPanel = openInspectorPanel;
+
+  $$("[data-view-btn]").forEach((b) =>
+    b.addEventListener("click", () => switchMainView(b.dataset.viewBtn)));
+  $("#btnOpenPlanView")?.addEventListener("click", () => switchMainView("plan"));
+  $("#btnCloseRightDrawer")?.addEventListener("click", closeRightDrawer);
+  $("#llmPill")?.addEventListener("click", () => {
+    $("#enginePopover")?.classList.add("hidden");
+    $("#btnHealth")?.click();
+  });
+  leftToggleBtn()?.addEventListener("click", () => {
+    setLeftCollapsed(!body.classList.contains("left-panel-collapsed"), true);
+  });
+  toggleBtn()?.addEventListener("click", () => {
+    const v = body.dataset.view;
+    if (v === "plan") return switchMainView("knowledge");
+    if (v === "knowledge") return switchMainView("workbench");
+    setInspectorCollapsed(!body.classList.contains("inspector-collapsed"), true);
+  });
+
+  /* ---------- Engine Popover ---------- */
+  const engineBtn = $("#btnEnginePopover");
+  const enginePop = $("#enginePopover");
+  const closeEnginePop = () => {
+    enginePop?.classList.add("hidden");
+    engineBtn?.setAttribute("aria-expanded", "false");
+  };
+  engineBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const willOpen = enginePop?.classList.contains("hidden");
+    enginePop?.classList.toggle("hidden", !willOpen);
+    engineBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+  });
+  document.addEventListener("click", (e) => {
+    if (!enginePop || enginePop.classList.contains("hidden")) return;
+    if (!e.target.closest(".engine-status-wrap")) closeEnginePop();
+  });
+  $("#btnPopoverHealth")?.addEventListener("click", () => {
+    closeEnginePop();
+    $("#btnHealth")?.click();
+  });
+
+  /* ---------- Inspector Tab Descriptions ---------- */
+  const TAB_HINTS = {
+    extracted: "Decompile edilen veya sol panelden açtığın tüm kod parçaları.",
+    basket: "Dışa aktaracağın veya Yeniden İnşa'da kullanacağın seçili kod paketi.",
+    evidence: "Doğrulanmış web/ekran/kod kanıtları, sayısal iddialar ve çelişki takibi.",
+    observations: "Tur veya ekran bazlı kendi sütunlarınla tuttuğun manuel gözlem tablosu.",
+    questions: "Araştırma sırasında cevaplanacak açık sorular ve bağlı kanıtlar.",
+  };
+  function syncTabHint(tabName) {
+    const el = $("#inspectorTabHint");
+    if (el && TAB_HINTS[tabName]) el.textContent = TAB_HINTS[tabName];
+  }
+  $$("[data-code-tab]").forEach((btn) =>
+    btn.addEventListener("click", () => syncTabHint(btn.dataset.codeTab)));
+  syncTabHint("extracted");
+
+  /* ---------- External Tools Auto-Detect & Update Check ---------- */
+  const TOOL_INPUT_MAP = {
+    adbPath: "#setAdbPath",
+    ghidraInstallDir: "#setGhidraDir",
+    javaHome: "#setJavaHome",
+    jadxMcpJar: "#setJadxJar",
+    tesseractPath: "#setTesseractPath",
+  };
+  function renderToolsStatus(tools, onlineChecked = false) {
+    const box = $("#toolsStatusList");
+    if (!box) return;
+    box.classList.remove("hidden");
+    box.innerHTML = (tools || []).map((t) => {
+      let badgeCls = "missing";
+      let badgeTxt = "Bulunamadı";
+      if (t.found) {
+        if (t.updateAvailable && t.latestVersion) {
+          badgeCls = "warn";
+          badgeTxt = `Yeni: v${t.latestVersion}`;
+        } else if (onlineChecked && t.checkedOnline && t.latestVersion) {
+          badgeCls = "ok";
+          badgeTxt = "Güncel";
+        } else {
+          badgeCls = "ok";
+          badgeTxt = t.installedVersion ? `v${t.installedVersion}` : "Bulundu";
+        }
+      }
+      const verMeta = t.found
+        ? `Yüklü: ${t.installedVersion ? `v${t.installedVersion}` : "tespit edildi"}${t.latestVersion ? ` · Son sürüm: v${t.latestVersion}` : ""}`
+        : `Sistemde bulunamadı${t.latestVersion ? ` · Son sürüm: v${t.latestVersion}` : ""}`;
+      const showDownload = !t.found || t.updateAvailable;
+      const dlUrl = t.downloadUrl || t.releaseUrl || "";
+      return `<div class="tool-card">
+        <div class="tool-card-info">
+          <div class="tool-card-name">${esc(t.name)}</div>
+          <div class="tool-card-meta">${esc(verMeta)}</div>
+        </div>
+        <div class="tool-card-right">
+          <span class="tool-badge ${badgeCls}">${esc(badgeTxt)}</span>
+          ${showDownload && dlUrl ? `<button type="button" class="btn btn-outline btn-xs" data-tool-download="${esc(dlUrl)}">İndir</button>` : ""}
+        </div>
+      </div>`;
+    }).join("");
+  }
+  function applyDetectedToolPaths(tools) {
+    for (const t of tools || []) {
+      const sel = TOOL_INPUT_MAP[t.settingKey];
+      const input = sel ? $(sel) : null;
+      if (input && t.found && t.path) input.value = t.path;
+    }
+  }
+  $("#btnAutoDetectTools")?.addEventListener("click", async () => {
+    const btn = $("#btnAutoDetectTools");
+    if (btn) { btn.disabled = true; btn.textContent = "Aranıyor…"; }
+    try {
+      const res = await apiRef().detectTools();
+      if (res?.ok) {
+        applyDetectedToolPaths(res.tools);
+        renderToolsStatus(res.tools, false);
+      }
+    } catch (e) { log("detectTools error", e); }
+    finally { if (btn) { btn.disabled = false; btn.textContent = "Otomatik Algıla"; } }
+  });
+  $("#btnCheckToolUpdates")?.addEventListener("click", async () => {
+    const btn = $("#btnCheckToolUpdates");
+    if (btn) { btn.disabled = true; btn.textContent = "Denetleniyor…"; }
+    try {
+      const res = await apiRef().checkToolUpdates();
+      if (res?.ok) {
+        applyDetectedToolPaths(res.tools);
+        renderToolsStatus(res.tools, true);
+      }
+    } catch (e) { log("checkToolUpdates error", e); }
+    finally { if (btn) { btn.disabled = false; btn.textContent = "Güncellemeleri Denetle"; } }
+  });
+  $("#toolsStatusList")?.addEventListener("click", async (e) => {
+    const dl = e.target.closest("[data-tool-download]");
+    if (!dl) return;
+    try { await apiRef().openExternalUrl(dl.dataset.toolDownload); } catch (err) { log(err); }
+  });
+
+  /* ---------- Engines & Jobs ---------- */
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  async function refreshJobsList() {
+    const el = $("#jobsList");
+    if (!el) return;
+    try {
+      const res = await apiRef().listJobs();
+      const jobs = Array.isArray(res) ? res : res?.jobs || [];
+      if (!jobs.length) {
+        el.innerHTML = '<div class="empty-note">Aktif arka plan işi yok.</div>';
+        return;
+      }
+      el.innerHTML = jobs.map((job) => {
+        const active = job.status === "running" || job.status === "queued";
+        const pct = Number.isFinite(job.progress) ? ` · %${Math.round(job.progress)}` : "";
+        return `<div class="job-item"><span class="job-meta">${esc(job.label || job.id)}</span>` +
+          `<span class="job-status ${esc(job.status)}">${esc(job.status)}${pct}</span>` +
+          (active ? `<button type="button" class="btn btn-outline btn-xs" data-cancel-job="${esc(job.id)}">İptal</button>` : "") +
+          `</div>`;
+      }).join("");
+    } catch (e) {
+      el.innerHTML = '<div class="empty-note">Aktif arka plan işi yok.</div>';
+      log(e);
+    }
+  }
+  $("#jobsList")?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-cancel-job]");
+    if (!btn) return;
+    btn.disabled = true;
+    try { await apiRef().cancelJob(btn.dataset.cancelJob); } catch (err) { log(err); }
+    refreshJobsList();
+  });
+  $("#btnRefreshJobs")?.addEventListener("click", refreshJobsList);
+  try { apiRef()?.onEvent?.("job:event", refreshJobsList); } catch (e) { log(e); }
+
+  ["#btnStopEngines", "#btnSettingsStopLlm"].forEach((sel) => {
+    const btn = $(sel);
+    btn?.addEventListener("click", async () => {
+      btn.disabled = true;
+      try { log("stopLlm", await apiRef().stopLlm()); }
+      catch (e) { log("stopLlm error", e); }
+      finally { btn.disabled = false; }
+    });
+  });
+
+  /* ---------- Modals, tabs, shortcuts ---------- */
+  const modals = () => MODAL_IDS.map((id) => document.getElementById(id)).filter(Boolean);
+  const isOpen = (m) => !m.classList.contains("hidden");
+  function closeAllModals() { modals().forEach((m) => m.classList.add("hidden")); }
+  function closeModal(m) {
+    if (m.id === "appDialogModal") $("#btnAppDialogCancel")?.click();
+    else m.classList.add("hidden");
+  }
+  $$(".modal-backdrop").forEach((bd) =>
+    bd.addEventListener("click", (e) => { if (e.target === bd) closeModal(bd); }));
+  $("#btnCancelSettings")?.addEventListener("click", () => $("#settingsModal")?.classList.add("hidden"));
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (enginePop && !enginePop.classList.contains("hidden")) {
+        e.preventDefault();
+        closeEnginePop();
+        return;
+      }
+      const open = modals().filter(isOpen);
+      if (open.length) {
+        const top = open.find((m) => m.id === "appDialogModal") || open[open.length - 1];
+        e.preventDefault();
+        closeModal(top);
+      }
+      return;
+    }
+    if (!e.ctrlKey || e.altKey || e.metaKey) return;
+    const map = { 1: "workbench", 2: "plan", 3: "knowledge", 4: "rebuild" };
+    if (map[e.key]) { e.preventDefault(); switchMainView(map[e.key]); }
+    else if (e.key === ",") { e.preventDefault(); $("#btnSettings")?.click(); }
+    else if (e.key.toLowerCase() === "b") { e.preventDefault(); setLeftCollapsed(!body.classList.contains("left-panel-collapsed"), true); }
+  });
+
+  function selectSettingsTab(name) {
+    $$("[data-settings-tab]").forEach((t) => t.classList.toggle("active", t.dataset.settingsTab === name));
+    $$("[data-settings-pane]").forEach((p) => {
+      const on = p.dataset.settingsPane === name;
       p.classList.toggle("active", on);
       p.classList.toggle("hidden", !on);
     });
+    if (name === "system") refreshJobsList();
   }
-  document.querySelectorAll("[data-settings-tab]").forEach((b) =>
-    b.addEventListener("click", () => setSettingsTab(b.dataset.settingsTab)));
-  const settingsAction = (id, targetId) =>
-    $(id)?.addEventListener("click", () => {
-      $("settingsModal")?.classList.add("hidden");
-      $(targetId)?.click();
-    });
-  settingsAction("btnSettingsOpenHealth", "btnHealth");
-  settingsAction("btnSettingsToggleLogs", "btnLogsToggle");
-  settingsAction("btnSettingsRestartEngines", "btnStartEngines");
-  setSettingsTab(document.querySelector("[data-settings-tab].active")?.dataset.settingsTab || "model");
+  $$("[data-settings-tab]").forEach((t) =>
+    t.addEventListener("click", () => selectSettingsTab(t.dataset.settingsTab)));
 
-  // --- Delegated list clicks ---
-  $("explorerList")?.addEventListener("click", (e) => {
-    if (!e.target.closest(".explorer-item")) return;
-    if (body.classList.contains("ui-simple") && body.dataset.view === "workbench")
-      body.classList.add("right-drawer-open");
+  [["#btnSettingsOpenHealth", "#btnHealth"],
+   ["#btnSettingsToggleLogs", "#btnLogsToggle"],
+   ["#btnSettingsRestartEngines", "#btnStartEngines"]].forEach(([from, to]) =>
+    $(from)?.addEventListener("click", () => {
+      $("#settingsModal")?.classList.add("hidden");
+      $(to)?.click();
+    }));
+
+  /* ---------- App dialogs ---------- */
+  let dialogDone = null;
+  function showDialog({ title, message, withInput, value, confirmText }) {
+    return new Promise((resolve) => {
+      const modal = $("#appDialogModal"), input = $("#appDialogInput");
+      if (!modal) return resolve(withInput ? null : false);
+      dialogDone?.(withInput ? null : false);
+      $("#appDialogTitle").textContent = title || "";
+      $("#appDialogMessage").textContent = message || "";
+      const confirmBtn = $("#btnAppDialogConfirm");
+      if (confirmBtn && confirmText) confirmBtn.textContent = confirmText;
+      if (input) {
+        input.classList.toggle("hidden", !withInput);
+        input.value = withInput ? value ?? "" : "";
+      }
+      modal.classList.remove("hidden");
+      (withInput ? input : confirmBtn)?.focus();
+      if (withInput) input?.select();
+      const finish = (ok) => {
+        modal.classList.add("hidden");
+        cleanup();
+        dialogDone = null;
+        resolve(withInput ? (ok ? input.value : null) : ok);
+      };
+      const onConfirm = () => finish(true);
+      const onCancel = () => finish(false);
+      const onKey = (e) => {
+        if (e.key === "Enter" && !e.shiftKey && e.target?.tagName !== "TEXTAREA") {
+          e.preventDefault(); finish(true);
+        }
+      };
+      function cleanup() {
+        $("#btnAppDialogConfirm")?.removeEventListener("click", onConfirm);
+        $("#btnAppDialogCancel")?.removeEventListener("click", onCancel);
+        $("#btnCloseAppDialog")?.removeEventListener("click", onCancel);
+        modal.removeEventListener("keydown", onKey);
+      }
+      $("#btnAppDialogConfirm")?.addEventListener("click", onConfirm);
+      $("#btnAppDialogCancel")?.addEventListener("click", onCancel);
+      $("#btnCloseAppDialog")?.addEventListener("click", onCancel);
+      modal.addEventListener("keydown", onKey);
+      dialogDone = finish;
+    });
+  }
+  window.appDialogConfirm = (titleOrMsg, msgOrOpts) => {
+    if (typeof msgOrOpts === "string") {
+      return showDialog({ title: titleOrMsg || "Onay", message: msgOrOpts });
+    }
+    const opts = msgOrOpts || {};
+    return showDialog({ title: opts.title || "Onay", message: titleOrMsg, confirmText: opts.confirmText });
+  };
+  window.appDialogPrompt = function (titleOrMsg, msgOrDefault = "", defaultValue = "") {
+    if (arguments.length >= 3 || (typeof msgOrDefault === "string" && msgOrDefault.endsWith(":"))) {
+      return showDialog({ title: titleOrMsg || "Giriş", message: msgOrDefault, withInput: true, value: defaultValue });
+    }
+    return showDialog({ title: "Giriş", message: titleOrMsg, withInput: true, value: msgOrDefault });
+  };
+
+  /* ---------- Delegated clicks & observers ---------- */
+  $("#explorerList")?.addEventListener("click", (e) => {
+    if (e.target.closest(".explorer-item")) openInspectorPanel();
   });
-  const planList = (typeof planEls !== "undefined" && planEls?.list) || $("planItemsList");
-  planList?.addEventListener("click", (e) => {
+  $("#planItemsList")?.addEventListener("click", (e) => {
     if (e.target.closest("[data-plan-open], [data-plan-run]")) switchMainView("workbench");
   });
 
-  // --- MutationObserver sync helpers ---
-  function observeText(srcId, handler) {
-    const src = $(srcId);
-    if (!src) return;
-    const run = () => handler((src.textContent || "").trim());
-    new MutationObserver(run).observe(src, { childList: true, characterData: true, subtree: true });
-    run();
-  }
-  observeText("planProgressText", (txt) => {
-    const mini = $("planMiniText");
-    if (mini) mini.textContent = txt;
-    const badge = $("railPlanBadge");
+  const observe = (sel, fn) => {
+    const el = $(sel);
+    if (!el) return;
+    new MutationObserver(fn).observe(el, { childList: true, characterData: true, subtree: true });
+    fn();
+  };
+  observe("#planProgressText", () => {
+    const text = ($("#planProgressText")?.textContent || "").trim();
+    const empty = !text || /^plan yok$/i.test(text);
+    const mini = $("#planMiniText");
+    if (mini) mini.textContent = text;
+    $("#planMiniBar")?.classList.toggle("hidden", empty);
+    const badge = $("#railPlanBadge");
     if (badge) {
-      badge.textContent = txt.split(" ")[0] || txt;
-      badge.classList.toggle("hidden", !txt || /Plan yok/i.test(txt));
+      badge.textContent = empty ? "" : text;
+      badge.classList.toggle("hidden", empty);
     }
   });
-  observeText("activeTargetName", (txt) => {
-    const crumb = $("topbarTargetCrumb");
-    if (!crumb) return;
-    const empty = !txt || /Henüz hedef seçilmedi/i.test(txt);
-    crumb.textContent = empty ? "" : txt;
-    crumb.classList.toggle("hidden", empty);
+  observe("#activeTargetName", () => {
+    const txt = ($("#activeTargetName")?.textContent || "").trim();
+    const empty = !txt || /hedef seçilmedi/i.test(txt);
+    const crumb = $("#topbarTargetCrumb");
+    if (crumb) {
+      crumb.textContent = empty ? "" : txt;
+      crumb.classList.toggle("hidden", empty);
+    }
   });
-  observeText("llmPillText", (txt) => {
-    const pill = $("llmPill");
-    if (pill && txt) pill.title = `${txt} (Sağlık denetimi için tıkla)`;
-  });
-  observeText("reaPillText", (txt) => {
-    const pill = $("reaPill");
-    if (pill && txt) pill.title = txt;
-  });
-  const updateKnowledgeBadge = () => {
-    const sum = ["extractedCount", "basketCount", "evidenceCount"].reduce(
-      (acc, id) => acc + (parseInt($(id)?.textContent, 10) || 0), 0);
-    const badge = $("railKnowledgeBadge");
+  const syncKnowledge = () => {
+    const n = ["#extractedCount", "#basketCount", "#evidenceCount"]
+      .reduce((s, id) => s + (parseInt($(id)?.textContent, 10) || 0), 0);
+    const badge = $("#railKnowledgeBadge");
     if (!badge) return;
-    badge.textContent = String(sum);
-    badge.classList.toggle("hidden", sum === 0);
+    badge.textContent = n > 0 ? String(n) : "";
+    badge.classList.toggle("hidden", n <= 0);
   };
-  ["extractedCount", "basketCount", "evidenceCount"].forEach((id) => {
-    const el = $(id);
-    if (el) new MutationObserver(updateKnowledgeBadge)
-      .observe(el, { childList: true, characterData: true, subtree: true });
-  });
-  updateKnowledgeBadge();
+  ["#extractedCount", "#basketCount", "#evidenceCount"].forEach((s) => observe(s, syncKnowledge));
 
+  /* ---------- Init ---------- */
+  applyTheme(currentTheme);
+  applyTransparentSidebar(currentTransparent);
+  setLeftCollapsed(localStorage.getItem(LEFT_KEY) === "1", false);
+  setInspectorCollapsed(localStorage.getItem(RIGHT_KEY) === "1", false);
   switchMainView("workbench");
 })();

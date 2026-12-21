@@ -1,10 +1,19 @@
-﻿Add-Type -AssemblyName System.Drawing
+﻿param(
+    [string]$SourceImage = ""
+)
 
-$outDir = Join-Path $PSScriptRoot "..\build"
-New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-$sizes = @(16, 24, 32, 48, 64, 128, 256)
+Add-Type -AssemblyName System.Drawing
+$ErrorActionPreference = "Stop"
 
-function New-RoundRectPath([float]$x, [float]$y, [float]$w, [float]$h, [float]$r) {
+$rootDir = Split-Path -Parent $PSScriptRoot
+$buildDir = Join-Path $rootDir "build"
+$uiAssetsDir = Join-Path $rootDir "ui\assets"
+$docsAssetsDir = Join-Path $rootDir "docs\assets"
+New-Item -ItemType Directory -Force -Path $buildDir, $uiAssetsDir, $docsAssetsDir | Out-Null
+
+$masterPng = Join-Path $buildDir "icon-master.png"
+
+function New-SquirclePath([float]$x, [float]$y, [float]$w, [float]$h, [float]$r) {
     $path = New-Object System.Drawing.Drawing2D.GraphicsPath
     $d = $r * 2
     $path.AddArc($x, $y, $d, $d, 180, 90)
@@ -15,71 +24,85 @@ function New-RoundRectPath([float]$x, [float]$y, [float]$w, [float]$h, [float]$r
     return $path
 }
 
+# Optional one-time import from a full-frame source image (crops centered squircle to transparent 512x512 PNG)
+if ($SourceImage -and (Test-Path $SourceImage)) {
+    $srcBmp = [System.Drawing.Bitmap]::new($SourceImage)
+    $w = $srcBmp.Width
+    $h = $srcBmp.Height
+    $midY = [int]($h / 2)
+    $midX = [int]($w / 2)
+
+    $left = 0; for ($x = 0; $x -lt $w; $x++) { $c = $srcBmp.GetPixel($x, $midY); if (($c.R + $c.G + $c.B) / 3 -gt 24) { $left = $x; break } }
+    $right = $w - 1; for ($x = $w - 1; $x -ge 0; $x--) { $c = $srcBmp.GetPixel($x, $midY); if (($c.R + $c.G + $c.B) / 3 -gt 24) { $right = $x; break } }
+    $top = 0; for ($y = 0; $y -lt $h; $y++) { $c = $srcBmp.GetPixel($midX, $y); if (($c.R + $c.G + $c.B) / 3 -gt 24) { $top = $y; break } }
+    $bottom = $h - 1; for ($y = $h - 1; $y -ge 0; $y--) { $c = $srcBmp.GetPixel($midX, $y); if (($c.R + $c.G + $c.B) / 3 -gt 24) { $bottom = $y; break } }
+
+    # Pull 2px inside the outer jpeg rim and render with a clean crisp anti-aliased squircle mask
+    $cropLeft = [Math]::Max(0, $left + 1)
+    $cropTop = [Math]::Max(0, $top + 1)
+    $cropSize = [Math]::Min($right - $left - 1, $bottom - $top - 1)
+
+    $masterSize = 512
+    $pad = 12
+    $drawSize = $masterSize - (2 * $pad)
+    $radius = [float]($drawSize * 0.225)
+
+    $outBmp = New-Object System.Drawing.Bitmap($masterSize, $masterSize, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($outBmp)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $g.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+    $g.Clear([System.Drawing.Color]::Transparent)
+
+    $clipPath = New-SquirclePath $pad $pad $drawSize $drawSize $radius
+    $g.SetClip($clipPath)
+    $srcRect = New-Object System.Drawing.Rectangle($cropLeft, $cropTop, $cropSize, $cropSize)
+    $dstRect = New-Object System.Drawing.Rectangle($pad, $pad, $drawSize, $drawSize)
+    $g.DrawImage($srcBmp, $dstRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+    $g.ResetClip()
+
+    # Subtle specular hairline rim matching the obsidian aesthetic
+    $rimPath = New-SquirclePath ($pad + 1) ($pad + 1) ($drawSize - 2) ($drawSize - 2) ($radius - 1)
+    $rimBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
+        (New-Object System.Drawing.PointF(0, [float]$pad)),
+        (New-Object System.Drawing.PointF(0, [float]($pad + $drawSize))),
+        [System.Drawing.Color]::FromArgb(64, 255, 255, 255),
+        [System.Drawing.Color]::FromArgb(18, 255, 255, 255)
+    )
+    $rimPen = New-Object System.Drawing.Pen($rimBrush, 2.0)
+    $g.DrawPath($rimPen, $rimPath)
+
+    $outBmp.Save($masterPng, [System.Drawing.Imaging.ImageFormat]::Png)
+    $rimPen.Dispose(); $rimBrush.Dispose(); $rimPath.Dispose(); $clipPath.Dispose()
+    $g.Dispose(); $outBmp.Dispose(); $srcBmp.Dispose()
+    Write-Output "Master PNG created: $masterPng"
+}
+
+if (-not (Test-Path $masterPng)) {
+    throw "Master icon bulunamadi: $masterPng"
+}
+
+$master = [System.Drawing.Bitmap]::new($masterPng)
+$sizes = @(16, 24, 32, 48, 64, 128, 256)
+
 foreach ($size in $sizes) {
     $bmp = New-Object System.Drawing.Bitmap($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $g.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
     $g.Clear([System.Drawing.Color]::Transparent)
-    $scale = $size / 256.0
-
-    # Arka plan: koyu lacivert yuvarlatılmış kare.
-    $pad = 6 * $scale
-    $bgPath = New-RoundRectPath $pad $pad ($size - 2 * $pad) ($size - 2 * $pad) (58 * $scale)
-    $bgBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-        (New-Object System.Drawing.PointF(0, 0)),
-        (New-Object System.Drawing.PointF($size, $size)),
-        [System.Drawing.Color]::FromArgb(255, 24, 34, 58),
-        [System.Drawing.Color]::FromArgb(255, 7, 11, 20)
-    )
-    $g.FillPath($bgBrush, $bgPath)
-
-    # İnce gradyan çerçeve.
-    $borderPath = New-RoundRectPath ($pad + 3 * $scale) ($pad + 3 * $scale) ($size - 2 * $pad - 6 * $scale) ($size - 2 * $pad - 6 * $scale) (55 * $scale)
-    $borderBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-        (New-Object System.Drawing.PointF(0, 0)),
-        (New-Object System.Drawing.PointF($size, $size)),
-        [System.Drawing.Color]::FromArgb(255, 91, 124, 250),
-        [System.Drawing.Color]::FromArgb(255, 53, 224, 208)
-    )
-    $borderPen = New-Object System.Drawing.Pen($borderBrush, [Math]::Max(1.5, 6 * $scale))
-    $g.DrawPath($borderPen, $borderPath)
-
-    if ($size -ge 48) {
-        # Açı parantezleri (tersine mühendislik / kod vurgusu).
-        $bracketFont = New-Object System.Drawing.Font("Segoe UI", (66 * $scale), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-        $bracketBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(230, 53, 224, 208))
-        $sf = New-Object System.Drawing.StringFormat
-        $sf.Alignment = [System.Drawing.StringAlignment]::Center
-        $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
-        $g.DrawString("<", $bracketFont, $bracketBrush, (New-Object System.Drawing.RectangleF((38 * $scale), (76 * $scale), (66 * $scale), (104 * $scale))), $sf)
-        $g.DrawString(">", $bracketFont, $bracketBrush, (New-Object System.Drawing.RectangleF((152 * $scale), (76 * $scale), (66 * $scale), (104 * $scale))), $sf)
-
-        # Beyaz R.
-        $rFont = New-Object System.Drawing.Font("Segoe UI", (128 * $scale), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-        $rBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
-        $g.DrawString("R", $rFont, $rBrush, (New-Object System.Drawing.RectangleF(0, (54 * $scale), $size, (150 * $scale))), $sf)
-
-        # Alt nokta (canlı/çalışıyor göstergesi).
-        $dotBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 53, 224, 208))
-        $dotSize = 17 * $scale
-        $g.FillEllipse($dotBrush, (($size - $dotSize) / 2), (208 * $scale), $dotSize, $dotSize)
-        $bracketFont.Dispose(); $bracketBrush.Dispose(); $sf.Dispose(); $rFont.Dispose(); $rBrush.Dispose(); $dotBrush.Dispose()
-    } else {
-        # Küçük boyutlarda sadece R.
-        $rFont = New-Object System.Drawing.Font("Segoe UI", (132 * $scale), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-        $rBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
-        $sf = New-Object System.Drawing.StringFormat
-        $sf.Alignment = [System.Drawing.StringAlignment]::Center
-        $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
-        $g.DrawString("R", $rFont, $rBrush, (New-Object System.Drawing.RectangleF(0, 0, $size, $size)), $sf)
-        $rFont.Dispose(); $rBrush.Dispose(); $sf.Dispose()
-    }
-
-    $file = Join-Path $outDir ("icon-{0}.png" -f $size)
+    $g.DrawImage($master, (New-Object System.Drawing.Rectangle(0, 0, $size, $size)))
+    $file = Join-Path $buildDir ("icon-{0}.png" -f $size)
     $bmp.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
     $g.Dispose()
     $bmp.Dispose()
-    $bgPath.Dispose(); $bgBrush.Dispose(); $borderPath.Dispose(); $borderBrush.Dispose(); $borderPen.Dispose()
 }
-Write-Output "PNG ikonlar hazır: $outDir"
+$master.Dispose()
+
+# Keep UI runtime icon and README docs logo in sync with single source of truth
+Copy-Item -Force (Join-Path $buildDir "icon-256.png") (Join-Path $uiAssetsDir "app-icon.png")
+Copy-Item -Force (Join-Path $buildDir "icon-256.png") (Join-Path $docsAssetsDir "logo.png")
+Write-Output "Tek kaynakli PNG ikonlar hazir: $buildDir, $uiAssetsDir, $docsAssetsDir"

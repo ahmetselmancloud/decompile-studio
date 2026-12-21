@@ -6,9 +6,14 @@ contextBridge.exposeInMainWorld("reaStudio", {
   healthCheck: () => ipcRenderer.invoke("app:health-check"),
   saveSettings: (partial) => ipcRenderer.invoke("app:save-settings", partial),
   setAnalysisMode: (mode) => ipcRenderer.invoke("app:set-analysis-mode", mode),
+  setTitlebarTheme: (theme) => ipcRenderer.invoke("app:set-titlebar-theme", theme),
   listRemoteModels: (draftSettings) => ipcRenderer.invoke("models:list-remote", draftSettings),
+  detectStrata: (draftSettings) => ipcRenderer.invoke("strata:detect", draftSettings),
   startEngines: () => ipcRenderer.invoke("app:start-engines"),
   stopLlm: () => ipcRenderer.invoke("app:stop-llm"),
+  detectTools: () => ipcRenderer.invoke("tools:detect"),
+  checkToolUpdates: () => ipcRenderer.invoke("tools:check-updates"),
+  openExternalUrl: (url) => ipcRenderer.invoke("shell:open-external", url),
 
   // File / Folder Pickers
   pickFile: () => ipcRenderer.invoke("dialog:pick-file"),

@@ -6,6 +6,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { isStrataSettings } from "./modelIdentity.js";
 
 const STATUS_RANK = Object.freeze({ ok: 0, warn: 1, fail: 2 });
 
@@ -166,12 +167,14 @@ async function checkLlm({ settings, llamaManager }) {
     );
   }
   if (settings.engineMode === "external") {
+    const strata = isStrataSettings(settings);
+    const label = strata ? "Strata yerel sunucusu" : "Model sunucusu";
     if (!llamaManager?.checkHealth) {
       return component(
         "llm",
-        "Model sunucusu",
+        label,
         "warn",
-        "Harici mod seçili ancak sağlık denetimi kullanılamıyor.",
+        strata ? "Strata modu seçili ancak sağlık denetimi kullanılamıyor." : "Harici mod seçili ancak sağlık denetimi kullanılamıyor.",
         "Motorları başlatıp tekrar dene veya Dahili motor moduna geç.",
       );
     }
@@ -179,19 +182,27 @@ async function checkLlm({ settings, llamaManager }) {
     if (!health.ok) {
       return component(
         "llm",
-        "Model sunucusu",
+        label,
         "fail",
-        `Harici sunucuya erişilemedi: ${health.error || "bilinmeyen hata"}`,
-        `Harici modda sunucu açık mı? Ayarlar → Harici Sunucu URL: ${
-          settings.externalBaseUrl || "http://127.0.0.1:1234/v1"
-        }`,
+        strata
+          ? health.error || "Strata yerel sunucusuna erişilemedi."
+          : `Harici sunucuya erişilemedi: ${health.error || "bilinmeyen hata"}`,
+        strata
+          ? "Strata'nın açık olduğundan ve içinde bir model yüklü olduğundan emin ol. Ayarlar → Sağlayıcı Önayarları → Strata (Yerel Sunucu)."
+          : `Harici modda sunucu açık mı? Ayarlar → Harici Sunucu URL: ${
+              settings.externalBaseUrl || "http://127.0.0.1:1234/v1"
+            }`,
       );
     }
     return component(
       "llm",
-      "Model sunucusu",
+      label,
       "ok",
-      `Harici sunucu yanıt veriyor. Modeller: ${(health.models || []).join(", ") || "(liste boş)"}`,
+      strata
+        ? `Strata bağlı${health.strata?.port ? ` (port ${health.strata.port})` : ""}. Modeller: ${
+            (health.models || []).join(", ") || "(liste boş)"
+          }`
+        : `Harici sunucu yanıt veriyor. Modeller: ${(health.models || []).join(", ") || "(liste boş)"}`,
     );
   }
 
@@ -230,7 +241,9 @@ function checkModel(settings) {
       "model",
       "Model",
       "ok",
-      `Harici model: ${settings.externalModelName || "(sunucudan otomatik)"}`,
+      isStrataSettings(settings)
+        ? `Strata modeli: ${settings.externalModelName || "(Strata'da yüklü model)"}`
+        : `Harici model: ${settings.externalModelName || "(sunucudan otomatik)"}`,
     );
   }
   if (!pathOrEmpty(settings.modelPath)) {

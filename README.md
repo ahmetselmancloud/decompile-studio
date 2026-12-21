@@ -7,15 +7,15 @@
 **Evidence-driven reverse engineering workbench: analyze, verify, and rebuild with AI.**
 
 <p>
-  <a href="https://github.com/ahmetselmancloud/rea-studio/releases/latest"><img src="https://img.shields.io/badge/version-1.3.0-d4a259?style=flat-square" alt="Version 1.3.0" /></a>
+  <a href="https://github.com/ahmetselmancloud/rea-studio/releases/latest"><img src="https://img.shields.io/badge/version-1.4.1-27272c?style=flat-square" alt="Version 1.4.1" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4?style=flat-square" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron 35" />
   <img src="https://img.shields.io/badge/Node.js-20%2B-339933?style=flat-square" alt="Node 20+" />
-  <img src="https://img.shields.io/badge/tests-169%20passing-3fb950?style=flat-square" alt="169 passing tests" />
+  <img src="https://img.shields.io/badge/tests-173%20passing-3fb950?style=flat-square" alt="173 passing tests" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square" alt="MIT License" /></a>
 </p>
 
-### [**Download for Windows (v1.3.0)**](https://github.com/ahmetselmancloud/rea-studio/releases/latest)
+### [**Download for Windows (v1.4.1)**](https://github.com/ahmetselmancloud/rea-studio/releases/latest)
 
 [Features](#features) · [Quick Start](#quick-start) · [LLM Backends](#llm-backends) · [Supported Targets](#supported-targets) · [Shortcuts](#keyboard-shortcuts) · [Security & Privacy](#security--privacy)
 
@@ -24,7 +24,7 @@
 <br />
 
 <p align="center">
-  <img src="docs/assets/screenshot-workbench.png" alt="REA Studio main workbench in Advanced mode with the Obsidian Dark Glass 3-column dock" width="100%" />
+  <img src="docs/assets/screenshot-workbench.png" alt="REA Studio v1.4.1 minimalist desktop workbench with integrated titlebar, collapsible sidebars, and Architectural R branding" width="100%" />
 </p>
 
 <br />
@@ -37,13 +37,13 @@
     </td>
     <td align="center" width="50%">
       <img src="docs/assets/screenshot-knowledge.png" alt="Knowledge and Code Center" /><br />
-      <sub><b>Knowledge Center</b> · code and evidence, full width</sub>
+      <sub><b>Knowledge Center</b> · code, evidence, observations, and questions</sub>
     </td>
   </tr>
   <tr>
     <td align="center" colspan="2">
-      <img src="docs/assets/screenshot-settings.png" alt="Frosted-glass 3-tab Settings modal" width="50%" /><br />
-      <sub><b>Settings</b> · frosted-glass, 3 tabs</sub>
+      <img src="docs/assets/screenshot-settings.png" alt="Settings with 3 themes (Obsidian, Light, Warm), transparent sidebar, and external tool auto-detection" width="50%" /><br />
+      <sub><b>Settings</b> · 3 themes, transparent sidebar, and tool auto-detection</sub>
     </td>
   </tr>
 </table>
@@ -54,7 +54,7 @@
 
 REA Studio is a Windows desktop workbench for understanding software you are allowed to analyze. It pairs fast static analysis with an LLM agent connected to the `rea-agents` MCP server (207 tools), and keeps every claim tied to collected evidence.
 
-The interface is built around the **Obsidian Dark Glass / Glass Shelf** floating dock: a 5-view Activity Rail, a Simple and an Advanced mode, a responsive layout from `1120px` up, and a zero-collision topbar.
+The interface is built as a calm, minimalist Windows desktop application: an integrated frameless titlebar with theme-matched window controls, collapsible Target (`Ctrl+B`) and Inspector panels, a 2-segment **Deep / Clean Room** mode switcher, a unified Engine Status popover, **3 visual themes** (*Obsidian Dark*, *Light*, *Warm Sand*) with an optional frosted transparent sidebar, and automatic external tool detection & release update checking.
 
 ## Features
 
@@ -121,7 +121,9 @@ Six backend categories, configured from Settings.
 | `Ctrl+2` | Investigation Plan |
 | `Ctrl+3` | Code & Evidence Center |
 | `Ctrl+4` | Rebuild Studio |
+| `Ctrl+B` | Toggle Left Target Sidebar |
 | `Ctrl+,` | Settings |
+| `Esc` | Close active modal / popover |
 
 ## Quick Start
 
@@ -129,7 +131,7 @@ Six backend categories, configured from Settings.
 
 ### Option A: Download the release
 
-1. Download `REA-Studio-v1.3.0-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/rea-studio/releases/latest).
+1. Download `REA-Studio-v1.4.1-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/rea-studio/releases/latest).
 2. Extract the archive.
 3. Run `REA Studio.exe`.
 
@@ -142,7 +144,7 @@ npm install
 npm start
 ```
 
-Run the test suite (169 automated tests) and build a package:
+Run the test suite (173 automated tests) and build a package:
 
 ```bash
 npm test
@@ -155,7 +157,7 @@ npm run package
 - **Runtime:** Node.js 20+ (ESM, `node:sqlite`)
 - **Agent tooling:** `rea-agents` MCP (207 tools)
 - **Storage:** SQLite + FTS5
-- **Quality:** 169 automated tests (`npm test`)
+- **Quality:** 173 automated tests (`npm test`)
 
 ## Security & Privacy
 
@@ -168,5 +170,5 @@ npm run package
 Released under the [MIT License](LICENSE).
 
 <div align="center">
-<sub>REA Studio v1.3.0</sub>
+<sub>REA Studio v1.4.1</sub>
 </div>

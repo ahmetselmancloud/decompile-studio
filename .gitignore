@@ -8,6 +8,9 @@ workspace/
 
 # Kişisel yerel ayarlar (yerel dosya yolları içerir)
 config/user-settings.json
+CLAUDE.local.md
+.env
+.env.*
 
 # İşletim sistemi ve log dosyaları
 *.log

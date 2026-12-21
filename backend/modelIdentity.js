@@ -16,6 +16,16 @@ const CLI_LABELS = {
   codex: "Codex CLI",
 };
 
+// Strata, REA'nın harici OpenAI uyumlu sunucu akışını kullanan yerel bir
+// sağlayıcıdır. Ayrı bir engineMode eklemek yerine bu önayar ile ayrılır;
+// böylece model kimliği ve mevcut harici sunucu kodu korunur.
+export function isStrataSettings(settings = {}) {
+  return (
+    settings?.engineMode === "external" &&
+    String(settings?.externalProviderPreset || "").toLowerCase() === "strata"
+  );
+}
+
 export function modelDisplayName(settings = {}, discoveredName = "") {
   if (settings?.engineMode === "cli") {
     const providerLabel = CLI_LABELS[settings.cliProvider] || "CLI";
@@ -25,6 +35,9 @@ export function modelDisplayName(settings = {}, discoveredName = "") {
   if (settings?.engineMode === "external") {
     const external = String(settings.externalModelName || "").trim();
     const discovered = String(discoveredName || "").trim();
+    // Strata'da gerçekten yüklü olan model keşiften gelir; başka bir
+    // sağlayıcıdan kalan eski model adı etiketi yanlış göstermemeli.
+    if (isStrataSettings(settings)) return discovered || external || "Strata Modeli";
     return external || discovered || "Harici Model";
   }
   return modelFileLabel(settings?.modelPath) || "Yerel Model";
@@ -38,6 +51,7 @@ export function modelShortName(settings = {}, maxLength = 48, discoveredName = "
 
 export function llamaBackendLabel(settings = {}) {
   if (settings?.engineMode === "cli") return "CLI";
+  if (isStrataSettings(settings)) return "Strata";
   if (settings?.engineMode === "external") return "harici";
   const serverPath = String(settings?.llamaServerPath || "").toLowerCase();
   if (serverPath.includes("cuda")) return "CUDA";

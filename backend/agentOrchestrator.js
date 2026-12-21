@@ -29,6 +29,7 @@ import { extractViewRows, unwrapReaData } from "./targetResolver.js";
 import { extractZipEntryToFile, readZipEntryBuffer } from "./zipLite.js";
 import { auditTextClaims, formatClaimAudit } from "./claimVerifier.js";
 import { resolveModelProfiles } from "./modelProfiles.js";
+import { isStrataSettings } from "./modelIdentity.js";
 import { WORKSPACE_DIR } from "../config/defaults.js";
 
 function stripAuditBlocks(text) {
@@ -1917,6 +1918,7 @@ export class AgentOrchestrator {
         onToken: (chunk) => emit("token", chunk),
       });
     }
+    const strata = isStrataSettings(settings);
     const body = {
       model: modelId,
       messages: this._compactMessagesForPrompt(messages),
@@ -1930,8 +1932,13 @@ export class AgentOrchestrator {
         maxTokens ||
         Math.max(1536, Math.min(4096, Math.floor(Number(settings.contextSize || 24576) * 0.22))),
     };
-    if (settings.engineMode !== "external" || isLocalBaseUrl(baseUrl)) {
+    if (!strata && (settings.engineMode !== "external" || isLocalBaseUrl(baseUrl))) {
       body.repeat_penalty = 1.12;
+    }
+    if (strata) {
+      // Strata kendi çıkarım motorunu kullanır; düşünme isteği bu alanla
+      // iletilir. "none" düşünmeyi kapatır, "medium" dengeli bir bütçe verir.
+      body.reasoning_effort = settings.enableThinking ? "medium" : "none";
     }
     if (shouldSendThinkingParam(settings, baseUrl)) {
       body.chat_template_kwargs = {

@@ -35,4 +35,7 @@ for (const image of images) {
 const ico = Buffer.concat([header, ...entries, ...images.map((image) => image.data)]);
 const outPath = path.join(buildDir, "icon.ico");
 fs.writeFileSync(outPath, ico);
-console.log(`ICO yazıldı: ${outPath} (${(ico.length / 1024).toFixed(1)} KB)`);
+const uiAssetsDir = path.resolve(__dirname, "..", "ui", "assets");
+fs.mkdirSync(uiAssetsDir, { recursive: true });
+fs.writeFileSync(path.join(uiAssetsDir, "app-icon.ico"), ico);
+console.log(`ICO yazıldı: ${outPath} ve ui/assets/app-icon.ico (${(ico.length / 1024).toFixed(1)} KB)`);

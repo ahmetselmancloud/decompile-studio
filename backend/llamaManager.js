@@ -1,8 +1,9 @@
 import { spawn, execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { embeddedModelAlias, llamaBackendLabel, modelShortName } from "./modelIdentity.js";
+import { embeddedModelAlias, isStrataSettings, llamaBackendLabel, modelShortName } from "./modelIdentity.js";
 import { checkCliHealth } from "./cliBridge.js";
+import { STRATA_DEFAULT_PORT, discoverStrataServer, normalizeStrataBaseUrl } from "./strataServer.js";
 
 /**
  * Node fetch hatalarını kullanıcıya anlaşılır biçimde açar.
@@ -115,6 +116,9 @@ export function buildExternalHeaders(settings = {}, extra = {}) {
 
 export function shouldSendThinkingParam(settings = {}, baseUrl = "") {
   if (settings?.engineMode !== "external") return true;
+  // Strata düşünme ayarını reasoning_effort ile alır; llama.cpp'nin
+  // chat_template_kwargs alanını göndermek yerine kendi alanını kullanır.
+  if (isStrataSettings(settings)) return false;
   const mode = String(settings.externalSendThinkingParam || "auto").toLowerCase();
   if (mode === "on") return true;
   if (mode === "off") return false;
@@ -130,12 +134,23 @@ export class LlamaManager {
     this.lastError = null;
     this.activeConfig = null;
     this.activeExternalModel = "";
+    // Sunucunun bildirdiği görünen ad (örn. Strata "Inkling-2-Mini SQ-15").
+    // İsteklerdeki model kimliği ayrı kalır; bu yalnızca arayüz etiketidir.
+    this.activeExternalLabel = "";
+    // Strata keşfi: gerçek port her açılışta değişebilir.
+    this.strataBaseUrl = "";
+    this.strataDiscovery = null;
     // https://loopback → http://loopback düzeltmeleri (tekrar denemeyi önlemek için).
     this.httpsFallbacks = new Map();
   }
 
   getBaseUrl(settings) {
     if (settings.engineMode === "external") {
+      if (isStrataSettings(settings)) {
+        const discovered = this.strataBaseUrl || normalizeStrataBaseUrl(settings.externalBaseUrl);
+        if (discovered) return this.httpsFallbacks.get(discovered) || discovered;
+        return `http://127.0.0.1:${STRATA_DEFAULT_PORT}/v1`;
+      }
       const raw = (settings.externalBaseUrl || "http://127.0.0.1:1234/v1").replace(/\/+$/, "");
       return this.httpsFallbacks.get(raw) || raw;
     }
@@ -148,6 +163,11 @@ export class LlamaManager {
     }
     if (settings.engineMode === "external") {
       const explicit = String(settings.externalModelName || "").trim();
+      // Strata'da kullanıcı başka bir sağlayıcıdan kalan eski bir model adı
+      // taşıyabilir; yüklü olmayan bu ad yerine keşfedilen model kullanılır.
+      if (isStrataSettings(settings)) {
+        return this.activeExternalModel || explicit || "local-model";
+      }
       return explicit || this.activeExternalModel || "local-model";
     }
     return embeddedModelAlias(settings);
@@ -161,6 +181,9 @@ export class LlamaManager {
   async checkHealth(settings) {
     if (settings?.engineMode === "cli") {
       return await checkCliHealth(settings);
+    }
+    if (isStrataSettings(settings)) {
+      return await this.checkStrataHealth(settings);
     }
     const baseUrl = this.getBaseUrl(settings);
     const timeoutMs = isLocalBaseUrl(baseUrl) ? 3000 : 8000;
@@ -206,6 +229,62 @@ export class LlamaManager {
     }
   }
 
+  /**
+   * Strata'nın portunu ve yüklü modelini keşfeder. Model yüklü değilse
+   * bunu "sunucu yok" hatasından ayırır; kullanıcı Strata'da model yükleyip
+   * yeniden deneyebilir. Hiçbir süreç kapatılmaz veya başlatılmaz.
+   */
+  async checkStrataHealth(settings) {
+    const discovery = await discoverStrataServer({ settings });
+    this.strataDiscovery = discovery;
+    if (!discovery.ok) {
+      this.strataBaseUrl = "";
+      this.activeExternalLabel = "";
+      return { ok: false, error: discovery.error, strata: discovery };
+    }
+    this.strataBaseUrl = discovery.baseUrl;
+    const portInfo = discovery.port ? `port ${discovery.port}` : discovery.baseUrl;
+    if (discovery.requiresApiKey) {
+      this.activeExternalLabel = "";
+      return { ok: false, error: discovery.error, strata: discovery };
+    }
+    if (discovery.servingPaused) {
+      this.activeExternalLabel = "";
+      return {
+        ok: false,
+        error: "Strata'da API istekleri duraklatılmış. Strata → Serving bölümünden devam ettir.",
+        strata: discovery,
+      };
+    }
+    if (discovery.requiresLoad || discovery.models.length === 0) {
+      this.activeExternalLabel = "";
+      return {
+        ok: false,
+        error: discovery.error || `Strata açık (${portInfo}) ancak yüklü model yok.`,
+        strata: discovery,
+      };
+    }
+    const explicit = String(settings.externalModelName || "").trim();
+    const knownNames = new Set(discovery.models);
+    for (const entry of discovery.modelEntries || []) {
+      for (const alias of entry.aliases || []) knownNames.add(alias);
+    }
+    this.activeExternalModel = knownNames.has(explicit) ? explicit : discovery.models[0];
+    const selected = (discovery.modelEntries || []).find(
+      (entry) =>
+        entry.id === this.activeExternalModel ||
+        (entry.aliases || []).includes(this.activeExternalModel),
+    );
+    this.activeExternalLabel = String(selected?.label || this.activeExternalModel).trim();
+    this.onLog(`[LLM] Strata bulundu: ${discovery.baseUrl} (${discovery.models.join(", ")})`);
+    return {
+      ok: true,
+      models: discovery.models,
+      baseUrl: discovery.baseUrl,
+      strata: { ...discovery, portInfo },
+    };
+  }
+
   async ensureStarted(settings) {
     if (settings.engineMode === "cli") {
       if (this.proc) await this.stop();
@@ -222,21 +301,39 @@ export class LlamaManager {
       return { baseUrl: "cli://local", models: check.models || [modelId] };
     }
     if (settings.engineMode === "external") {
-      this.setStatus("starting", "Harici model sunucusu kontrol ediliyor...");
+      const strata = isStrataSettings(settings);
+      this.setStatus("starting", strata ? "Strata yerel sunucusu aranıyor..." : "Harici model sunucusu kontrol ediliyor...");
       const check = await this.checkHealth(settings);
       if (!check.ok) {
-        this.lastError = `Harici sunucuya (${this.getBaseUrl(settings)}) erişilemedi: ${check.error}`;
+        this.lastError = strata
+          ? check.error
+          : `Harici sunucuya (${this.getBaseUrl(settings)}) erişilemedi: ${check.error}`;
         this.setStatus("error", this.lastError);
         throw new Error(this.lastError);
       }
       this.lastError = null;
-      this.activeExternalModel =
-        String(settings.externalModelName || "").trim() ||
-        check.models[0] ||
-        this.activeExternalModel ||
-        "local-model";
-      this.setStatus("ready", `Harici sunucu bağlı (${this.activeExternalModel})`);
-      return { baseUrl: this.getBaseUrl(settings), models: check.models };
+      if (strata) {
+        const explicit = String(settings.externalModelName || "").trim();
+        this.activeExternalModel =
+          (explicit && check.models.includes(explicit) ? explicit : "") ||
+          this.activeExternalModel ||
+          check.models[0] ||
+          "local-model";
+      } else {
+        this.activeExternalModel =
+          String(settings.externalModelName || "").trim() ||
+          check.models[0] ||
+          this.activeExternalModel ||
+          "local-model";
+        this.activeExternalLabel = "";
+      }
+      this.setStatus(
+        "ready",
+        strata
+          ? `Strata bağlı (${this.strataDiscovery?.port ? `port ${this.strataDiscovery.port}, ` : ""}${this.activeExternalModel})`
+          : `Harici sunucu bağlı (${this.activeExternalModel})`,
+      );
+      return { baseUrl: this.getBaseUrl(settings), models: check.models, strata: check.strata || null };
     }
 
     if (this.proc && this.status === "ready") {

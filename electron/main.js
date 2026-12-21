@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +29,7 @@ import { AgentOrchestrator } from "../backend/agentOrchestrator.js";
 import { StudioSession } from "../backend/sessionPersistence.js";
 import { createResearchToolExecutor, getResearchToolDefs } from "../backend/researchMode.js";
 import { runHealthCheck } from "../backend/healthCheck.js";
+import { checkToolUpdates, detectExternalTools } from "../backend/toolManager.js";
 import { JobQueue } from "../backend/jobQueue.js";
 import { isStrataSettings, modelDisplayName, modelShortName } from "../backend/modelIdentity.js";
 import { discoverStrataServer } from "../backend/strataServer.js";
@@ -316,13 +317,52 @@ function summarizeTargetForUi(target) {
   };
 }
 
+const TITLEBAR_THEMES = {
+  dark: { bg: "#0c0c0e", overlay: "#0c0c0e", symbol: "#a1a1aa", native: "dark" },
+  light: { bg: "#f4f4f6", overlay: "#f4f4f6", symbol: "#3f3f46", native: "light" },
+  warm: { bg: "#efe2c8", overlay: "#efe2c8", symbol: "#574630", native: "light" },
+};
+
+function resolveAppIconPath() {
+  const candidates = [
+    path.join(PROJECT_ROOT, "ui", "assets", "app-icon.ico"),
+    path.join(PROJECT_ROOT, "ui", "assets", "app-icon.png"),
+    path.join(PROJECT_ROOT, "build", "icon.ico"),
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
+function applyWindowTheme(themeName = "dark") {
+  const t = TITLEBAR_THEMES[themeName] || TITLEBAR_THEMES.dark;
+  nativeTheme.themeSource = t.native;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.setBackgroundColor(t.bg);
+      if (typeof mainWindow.setTitleBarOverlay === "function") {
+        mainWindow.setTitleBarOverlay({ color: t.overlay, symbolColor: t.symbol, height: 38 });
+      }
+    } catch {
+      // ignore on platforms without titleBarOverlay
+    }
+  }
+}
+
 function createWindow() {
+  const initialTheme = TITLEBAR_THEMES[currentSettings.uiTheme] || TITLEBAR_THEMES.dark;
+  nativeTheme.themeSource = initialTheme.native;
   mainWindow = new BrowserWindow({
     width: 1540,
     height: 940,
     minWidth: 1120,
     minHeight: 720,
-    backgroundColor: "#0f1013",
+    backgroundColor: initialTheme.bg,
+    icon: resolveAppIconPath(),
+    titleBarStyle: "hidden",
+    titleBarOverlay: {
+      color: initialTheme.overlay,
+      symbolColor: initialTheme.symbol,
+      height: 38,
+    },
     title: `REA Studio - ${modelIdentityPayload().modelShortLabel} & REA`,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -346,6 +386,11 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(PROJECT_ROOT, "ui", "index.html"));
+}
+
+// Windows görev çubuğu ve kısayol ikon eşleştirmesi için sabit AppUserModelId.
+if (process.platform === "win32") {
+  app.setAppUserModelId("com.reastudio.app");
 }
 
 // Masaüstü/başlangıç kısayolundan ikinci kez açılırsa yeni süreç başlatma;
@@ -431,9 +476,18 @@ ipcMain.handle("app:get-init-state", async () => {
   };
 });
 
+ipcMain.handle("app:set-titlebar-theme", async (_ev, themeName = "dark") => {
+  const normalized = ["dark", "light", "warm"].includes(themeName) ? themeName : "dark";
+  applyWindowTheme(normalized);
+  return { ok: true, theme: normalized };
+});
+
 ipcMain.handle("app:save-settings", async (_ev, partial) => {
   currentSettings = saveSettings(partial);
   ensureWorkspaceDirs(currentSettings);
+  if (partial && typeof partial.uiTheme === "string") {
+    applyWindowTheme(currentSettings.uiTheme);
+  }
   const identity = modelIdentityPayload();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.setTitle(`REA Studio - ${identity.modelShortLabel} & REA`);
@@ -515,6 +569,21 @@ ipcMain.handle("app:start-engines", async () => {
 
 ipcMain.handle("app:stop-llm", async () => {
   await llamaManager.stop();
+  return { ok: true };
+});
+
+ipcMain.handle("tools:detect", async () => {
+  return await detectExternalTools(currentSettings);
+});
+
+ipcMain.handle("tools:check-updates", async () => {
+  return await checkToolUpdates(currentSettings);
+});
+
+ipcMain.handle("shell:open-external", async (_ev, url) => {
+  const clean = String(url || "").trim();
+  if (!/^https:\/\//i.test(clean)) return { ok: false, error: "Yalnızca HTTPS bağlantıları açılabilir." };
+  await shell.openExternal(clean);
   return { ok: true };
 });
 

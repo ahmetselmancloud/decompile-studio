@@ -83,11 +83,20 @@ import {
 } from "../backend/modelProfiles.js";
 import {
   embeddedModelAlias,
+  isStrataSettings,
   llamaBackendLabel,
   modelDisplayName,
   modelFileLabel,
   modelShortName,
 } from "../backend/modelIdentity.js";
+import {
+  STRATA_DEFAULT_PORT,
+  discoverStrataServer,
+  normalizeStrataBaseUrl,
+  probeStrataServer,
+  readStrataPreferredPort,
+  strataCandidateBaseUrls,
+} from "../backend/strataServer.js";
 import {
   adaptManualNote,
   adaptOcrResult,
@@ -3662,6 +3671,272 @@ test("arayüz sağlayıcı önayarlarını ve API anahtarı alanını bağlar", 
 });
 
 // ---------------------------------------------------------------------------
+console.log("\n[34b] Strata yerel sunucusu (keşif, port, OpenAI uyumu)");
+
+test("Strata adresi normalize edilir; uzak adresler ve geçersiz portlar reddedilir", () => {
+  assert.equal(normalizeStrataBaseUrl("http://127.0.0.1:47831"), "http://127.0.0.1:47831/v1");
+  assert.equal(normalizeStrataBaseUrl("127.0.0.1:47831/v1/"), "http://127.0.0.1:47831/v1");
+  assert.equal(normalizeStrataBaseUrl("http://localhost:47831/api/v1"), "http://localhost:47831/api/v1");
+  assert.equal(normalizeStrataBaseUrl("https://example.com/v1"), "");
+  assert.equal(normalizeStrataBaseUrl("http://192.168.1.20:47831/v1"), "");
+  assert.equal(STRATA_DEFAULT_PORT, 47831);
+});
+
+test("Strata portu ayarlardan, ortamdan ve kendi tercih dosyasından türetilir", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rea-strata-prefs-"));
+  try {
+    const strataDir = path.join(tmp, "Strata");
+    fs.mkdirSync(strataDir, { recursive: true });
+    fs.writeFileSync(path.join(strataDir, "shell-prefs.json"), JSON.stringify({ port: 49001 }), "utf8");
+    assert.equal(
+      readStrataPreferredPort({ env: { LOCALAPPDATA: tmp }, platform: "win32", home: tmp }),
+      49001,
+    );
+    const candidates = strataCandidateBaseUrls({
+      settings: { externalBaseUrl: "http://127.0.0.1:49002/v1" },
+      env: { LOCALAPPDATA: tmp, STRATA_PORT: "49003" },
+      platform: "win32",
+      home: tmp,
+    });
+    assert.equal(candidates[0], "http://127.0.0.1:49002/v1");
+    assert.ok(candidates.includes("http://127.0.0.1:49003/v1"));
+    assert.ok(candidates.includes("http://127.0.0.1:49001/v1"));
+    assert.ok(candidates.includes("http://127.0.0.1:47831/v1"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+function strataFetchMock({ port = 47831, models = ["strata-model"], native = null, apiKey = false } = {}) {
+  const seen = [];
+  const fetchImpl = async (url) => {
+    seen.push(String(url));
+    const text = String(url);
+    const parsed = new URL(text);
+    if (parsed.port !== String(port)) {
+      return new Response("{}", { status: 404, headers: { "content-type": "application/json" } });
+    }
+    if (parsed.pathname === "/api/serving") {
+      return new Response(
+        JSON.stringify({
+          running: true,
+          localUrl: `http://127.0.0.1:${port}/v1`,
+          baseUrl: `http://127.0.0.1:${port}/v1`,
+          port,
+          endpoints: { openai: "/chat/completions", models: "/models" },
+          access: { apiKeySet: apiKey },
+          pauseServing: false,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (parsed.pathname === "/v1/models") {
+      return new Response(
+        JSON.stringify({
+          object: "list",
+          data: models.map((id) => ({ id, object: "model", owned_by: "strata", meta: { label: id, n_ctx: 32768 } })),
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (parsed.pathname === "/api/native" && native) {
+      return new Response(JSON.stringify(native), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("{}", { status: 404, headers: { "content-type": "application/json" } });
+  };
+  return { fetchImpl, seen };
+}
+
+await testAsync("Strata /api/serving yanıtından gerçek port ve /v1/models listesi okunur", async () => {
+  const { fetchImpl } = strataFetchMock({ port: 47831, models: ["inkling-2-mini-sq-15"] });
+  const result = await discoverStrataServer({
+    settings: { externalBaseUrl: "http://127.0.0.1:47831/v1" },
+    fetchImpl,
+    scanProcesses: false,
+    timeoutMs: 500,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.baseUrl, "http://127.0.0.1:47831/v1");
+  assert.equal(result.port, 47831);
+  assert.deepEqual(result.models, ["inkling-2-mini-sq-15"]);
+  assert.equal(result.requiresLoad, false);
+});
+
+await testAsync("Strata açık ama model yüklü değilse yüklenebilir model adı söylenir", async () => {
+  const { fetchImpl } = strataFetchMock({
+    port: 47831,
+    models: [],
+    native: {
+      instances: [],
+      installed: { models: [{ model_name: "inkling-2-mini-sq-15", ready: true, context: 32768 }] },
+    },
+  });
+  const result = await probeStrataServer("http://127.0.0.1:47831/v1", { fetchImpl, timeoutMs: 500 });
+  assert.equal(result.ok, true);
+  assert.equal(result.requiresLoad, true);
+  assert.deepEqual(result.models, []);
+  assert.equal(result.availableModels[0].id, "inkling-2-mini-sq-15");
+  assert.match(result.error, /yüklü model yok/i);
+});
+
+await testAsync("bilinen portlar boşsa Strata süreç dinleme portu üzerinden bulunur", async () => {
+  const { fetchImpl } = strataFetchMock({ port: 51234 });
+  const execFileImpl = (_file, _args, _options, callback) => callback(null, "51234\n", "");
+  const result = await discoverStrataServer({
+    settings: {},
+    fetchImpl,
+    scanProcesses: true,
+    platform: "win32",
+    execFileImpl,
+    timeoutMs: 300,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.source, "process");
+  assert.equal(result.port, 51234);
+});
+
+await testAsync("Strata bulunamazsa hiçbir süreç kapatılmadan açıklayıcı hata döner", async () => {
+  const fetchImpl = async () => new Response("{}", { status: 404 });
+  const result = await discoverStrataServer({
+    settings: {},
+    fetchImpl,
+    scanProcesses: false,
+    timeoutMs: 200,
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Strata yerel sunucusu bulunamadı/i);
+});
+
+await testAsync("LlamaManager Strata modunda keşfedilen portu ve modeli kullanır", async () => {
+  const server = http.createServer((req, res) => {
+    const url = String(req.url || "");
+    if (url.startsWith("/api/serving")) {
+      const port = server.address().port;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        running: true,
+        localUrl: `http://127.0.0.1:${port}/v1`,
+        port,
+        endpoints: { models: "/models", openai: "/chat/completions" },
+        access: { apiKeySet: false },
+      }));
+      return;
+    }
+    if (url.startsWith("/v1/models")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "strata-test-model", meta: { label: "Strata Test Model" } }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const port = server.address().port;
+    const settings = {
+      engineMode: "external",
+      externalProviderPreset: "strata",
+      externalBaseUrl: `http://127.0.0.1:${port}/v1`,
+      externalModelName: "eski-bulut-modeli",
+    };
+    assert.equal(isStrataSettings(settings), true);
+    assert.equal(shouldSendThinkingParam(settings, settings.externalBaseUrl), false);
+    assert.equal(llamaBackendLabel(settings), "Strata");
+    assert.equal(
+      modelDisplayName({ ...settings, externalModelName: "eski-bulut-modeli" }, "strata-test-model"),
+      "strata-test-model",
+    );
+    const mgr = new LlamaManager();
+    const out = await mgr.ensureStarted(settings);
+    assert.equal(out.baseUrl, `http://127.0.0.1:${port}/v1`);
+    assert.deepEqual(out.models, ["strata-test-model"]);
+    assert.equal(out.strata.port, port);
+    assert.equal(mgr.getModelId(settings), "strata-test-model");
+    assert.equal(mgr.activeExternalLabel, "Strata Test Model");
+    assert.equal(
+      modelDisplayName(settings, mgr.activeExternalLabel),
+      "Strata Test Model",
+    );
+    assert.equal(mgr.status, "ready");
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+await testAsync("Strata sohbet isteğinde reasoning_effort gönderilir, llama.cpp alanları gönderilmez", async () => {
+  const bodies = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => (raw += chunk));
+    req.on("end", () => {
+      bodies.push(JSON.parse(raw || "{}"));
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "tamam" } }] })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const port = server.address().port;
+    const orch = new AgentOrchestrator({});
+    const baseUrl = `http://127.0.0.1:${port}/v1`;
+    const settings = {
+      engineMode: "external",
+      externalProviderPreset: "strata",
+      enableThinking: false,
+      contextSize: 32768,
+    };
+    const out = await orch._callModelStream({
+      baseUrl,
+      modelId: "strata-test-model",
+      settings,
+      messages: [{ role: "user", content: "selam" }],
+      tools: null,
+      signal: new AbortController().signal,
+      emit: () => {},
+    });
+    assert.match(out.content, /tamam/);
+    assert.equal(bodies[0].reasoning_effort, "none");
+    assert.equal(bodies[0].chat_template_kwargs, undefined);
+    assert.equal(bodies[0].repeat_penalty, undefined);
+
+    await orch._callModelStream({
+      baseUrl,
+      modelId: "strata-test-model",
+      settings: { ...settings, enableThinking: true },
+      messages: [{ role: "user", content: "selam" }],
+      tools: null,
+      signal: new AbortController().signal,
+      emit: () => {},
+    });
+    assert.equal(bodies[1].reasoning_effort, "medium");
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test("Strata keşif düğmesi arayüz, preload ve main arasında bağlıdır", () => {
+  const htmlSrc = fs.readFileSync(path.join(ROOT, "ui", "index.html"), "utf8");
+  assert.match(htmlSrc, /<option value="strata">/);
+  assert.match(htmlSrc, /id="btnDetectStrata"/);
+  assert.match(htmlSrc, /id="strataDetectHint"/);
+
+  const rendererSrc = fs.readFileSync(path.join(ROOT, "ui", "renderer.js"), "utf8");
+  assert.match(rendererSrc, /async function detectStrata\(/);
+  assert.match(rendererSrc, /api\.detectStrata\(/);
+
+  const preloadSrc = fs.readFileSync(path.join(ROOT, "electron", "preload.cjs"), "utf8");
+  assert.match(preloadSrc, /detectStrata:.*strata:detect/);
+
+  const mainSrc = fs.readFileSync(path.join(ROOT, "electron", "main.js"), "utf8");
+  assert.match(mainSrc, /ipcMain\.handle\("strata:detect"/);
+});
+
+// ---------------------------------------------------------------------------
 console.log("\n[35] CLI / Abonelik Motoru (OpenCode, Claude, Gemini, Codex)");
 
 test("CLI sağlayıcı tanımları ve prompt/tool-call ayrıştırıcı doğru çalışır", () => {
@@ -3876,6 +4151,70 @@ test("arayüz İnceleme Planı çekmecesini ve alt sohbet düğmelerini bağlar"
   assert.match(rendererSrc, /api\.generatePlan\(/);
   assert.match(rendererSrc, /api\.updatePlanItem\(/);
   assert.match(rendererSrc, /runPlanModuleInSubChat/);
+});
+
+// ---------------------------------------------------------------------------
+console.log("\n[38] Profesyonel Masaüstü Kabuğu, Tek Kaynaklı Logo ve Bağlantı Onarımları (v1.4.0)");
+
+test("tek kaynaklı Architectural R ikonu, BrowserWindow ikonu ve entegre başlık çubuğu bağlıdır", () => {
+  assert.equal(fs.existsSync(path.join(ROOT, "ui", "assets", "app-icon.png")), true);
+  assert.equal(fs.existsSync(path.join(ROOT, "ui", "assets", "app-icon.ico")), true);
+  assert.equal(fs.existsSync(path.join(ROOT, "build", "icon.ico")), true);
+
+  const mainSrc = fs.readFileSync(path.join(ROOT, "electron", "main.js"), "utf8");
+  assert.match(mainSrc, /setAppUserModelId\("com\.reastudio\.app"\)/);
+  assert.match(mainSrc, /titleBarStyle:\s*"hidden"/);
+  assert.match(mainSrc, /icon:\s*resolveAppIconPath\(\)/);
+  assert.match(mainSrc, /app:set-titlebar-theme/);
+
+  const htmlSrc = fs.readFileSync(path.join(ROOT, "ui", "index.html"), "utf8");
+  assert.match(htmlSrc, /href="\.\/assets\/app-icon\.png"/);
+  assert.match(htmlSrc, /src="\.\/assets\/app-icon\.png"/);
+  assert.doesNotMatch(htmlSrc, /\.\.\/build\/icon\.svg/);
+});
+
+test("İnceleme Planı alt sohbetleri doğru threadId/activeThreadId kontratını kullanır", () => {
+  const rendererSrc = fs.readFileSync(path.join(ROOT, "ui", "renderer.js"), "utf8");
+  assert.doesNotMatch(rendererSrc, /setActiveThread\(\{\s*id:/);
+  assert.doesNotMatch(rendererSrc, /created\?\.thread\?\.id/);
+  assert.doesNotMatch(rendererSrc, /state\.busy/);
+  assert.match(rendererSrc, /created\?\.activeThreadId/);
+  assert.match(rendererSrc, /(?:api|apiRef\(\))\.stopLlm\(/);
+  assert.match(rendererSrc, /(?:api|apiRef\(\))\.listJobs\(/);
+  assert.match(rendererSrc, /(?:api|apiRef\(\))\.cancelJob\(/);
+});
+
+test("Appearance 3 tema (dark/light/warm), saydam kenar çubuğu ve .code-item-row stilleri bağlıdır", () => {
+  const htmlSrc = fs.readFileSync(path.join(ROOT, "ui", "index.html"), "utf8");
+  assert.match(htmlSrc, /data-theme-choice="dark"/);
+  assert.match(htmlSrc, /data-theme-choice="light"/);
+  assert.match(htmlSrc, /data-theme-choice="warm"/);
+  assert.match(htmlSrc, /id="chkTransparentSidebar"/);
+  assert.match(htmlSrc, /id="appDialogModal"/);
+
+  const cssSrc = fs.readFileSync(path.join(ROOT, "ui", "styles.css"), "utf8");
+  assert.match(cssSrc, /\.code-item-row/);
+  assert.match(cssSrc, /data-theme="light"/);
+  assert.match(cssSrc, /data-theme="warm"/);
+  assert.match(cssSrc, /sidebar-transparent/);
+  assert.match(cssSrc, /left-panel-collapsed/);
+});
+
+await testAsync("toolManager harici araçları algılar, sürüm karşılaştırır ve arayüzde bağlıdır", async () => {
+  const { compareSemver, detectExternalTools } = await import("../backend/toolManager.js");
+  assert.equal(compareSemver("11.2.1", "11.3.0") < 0, true);
+  assert.equal(compareSemver("21.0.5", "21.0.5"), 0);
+  const detected = await detectExternalTools({});
+  assert.equal(detected.ok, true);
+  assert.equal(detected.tools.length, 5);
+
+  const htmlSrc = fs.readFileSync(path.join(ROOT, "ui", "index.html"), "utf8");
+  assert.match(htmlSrc, /id="btnToggleLeftPanel"/);
+  assert.match(htmlSrc, /id="btnEnginePopover"/);
+  assert.match(htmlSrc, /id="inspectorTabHint"/);
+  assert.match(htmlSrc, /id="btnAutoDetectTools"/);
+  assert.match(htmlSrc, /id="btnCheckToolUpdates"/);
+  assert.doesNotMatch(htmlSrc, /id="quickPrompts"/);
 });
 
 // ---------------------------------------------------------------------------

@@ -97,6 +97,9 @@ export function discoverLocalModels() {
 
 export const EXTERNAL_PROVIDER_PRESETS = [
   { id: "custom", label: "Özel / Custom", baseUrl: "", exampleModel: "", thinkingParam: "auto" },
+  // Strata portu çalışma zamanında değişebilir; bu adres yalnızca ilk adaydır.
+  // Gerçek adres Strata'nın /api/serving yanıtından doğrulanır.
+  { id: "strata", label: "Strata (Yerel Sunucu)", baseUrl: "http://127.0.0.1:47831/v1", exampleModel: "", thinkingParam: "off" },
   { id: "lmstudio", label: "LM Studio (Yerel)", baseUrl: "http://127.0.0.1:1234/v1", exampleModel: "", thinkingParam: "auto" },
   { id: "ollama", label: "Ollama (Yerel)", baseUrl: "http://127.0.0.1:11434/v1", exampleModel: "llama3.1:8b", thinkingParam: "auto" },
   { id: "openai", label: "OpenAI API", baseUrl: "https://api.openai.com/v1", exampleModel: "gpt-4.1-mini", thinkingParam: "off" },
@@ -175,6 +178,8 @@ export function detectEnvironmentDefaults() {
   return {
     engineMode: "embedded", // "embedded" | "external" | "cli"
     analysisMode: "deep", // "deep" | "clean-room"
+    uiTheme: "dark", // "dark" | "light" | "warm"
+    transparentSidebar: false,
     externalProviderPreset: "custom",
     externalBaseUrl: "http://127.0.0.1:1234/v1",
     externalApiKey: "",
