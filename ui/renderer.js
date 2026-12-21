@@ -542,7 +542,7 @@ function renderObservationPanel() {
         .map(
           (ev) =>
             `<option value="${escapeHtml(ev.id)}">${escapeHtml(
-              `${ev.kind === "screenshot" ? "🖼" : "👁"} ${ev.title}`,
+              `[${ev.kind === "screenshot" ? "Ekran" : "Gözlem"}] ${ev.title}`,
             )}</option>`,
         )
         .join("");
@@ -3660,10 +3660,16 @@ function renderInvestigationPlan(plan) {
     planEls.goalInput.value = plan.goal;
   }
 
-  const icons = { pending: "☐", running: "🔄", done: "✅", skipped: "⏭" };
+  const icons = {
+    pending: "<svg xmlns='http://www.w3.org/2000/svg' class='icon' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><circle cx='12' cy='12' r='8' stroke-dasharray='2 3.2'/></svg>",
+    running: "<svg xmlns='http://www.w3.org/2000/svg' class='icon icon-spin' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4a8 8 0 1 0 8 8'/></svg>",
+    done: "<svg xmlns='http://www.w3.org/2000/svg' class='icon' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><circle cx='12' cy='12' r='8'/><path d='M8.5 12.2l2.5 2.5 4.5-5'/></svg>",
+    skipped: "<svg xmlns='http://www.w3.org/2000/svg' class='icon' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><circle cx='12' cy='12' r='8'/><path d='M8.5 12h7'/></svg>",
+  };
   planEls.list.innerHTML = items
     .map((item, idx) => {
-      const icon = icons[item.status] || "☐";
+      const statusKey = item.status || "pending";
+      const icon = `<span class="plan-status-icon status-${escapeHtml(statusKey)}">${icons[statusKey] || icons.pending}</span>`;
       const openBtn = item.threadId
         ? `<button class="btn btn-ghost btn-xs" type="button" data-plan-open="${escapeHtml(item.threadId)}">Alt Sohbete Git</button>`
         : "";
@@ -3717,7 +3723,7 @@ async function runPlanModuleInSubChat(itemId) {
       }
     }
     if (!threadId) {
-      const created = await api.createThread({ title: `📌 ${idx}. ${item.title.slice(0, 26)}` });
+      const created = await api.createThread({ title: `${idx}. ${item.title.slice(0, 28)}` });
       if (created?.thread?.id) {
         threadId = created.thread.id;
         applyThreadState(created.chatState);

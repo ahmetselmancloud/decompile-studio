@@ -915,3 +915,64 @@ body[data-view="workbench"] .panel-right .knowledge-split {
 ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.22); background-clip: padding-box; border: 2px solid transparent; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* ===== Claude Visual Polish & Alignment Pass ===== */
+/* ===== REA Studio alignment patch ===== */
+.icon{width:16px;height:16px;flex:none;display:inline-block;vertical-align:middle}
+.icon-spin{animation:rea-spin .9s linear infinite;transform-origin:50% 50%}
+@keyframes rea-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.icon-spin{animation-duration:2.4s}}
+
+/* Brand */
+.brand-badge{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex:none;padding:0;border-radius:8px;overflow:hidden;line-height:0}
+.brand-logo-svg{display:block;width:28px;height:28px}
+.brand-title,.brand-version,.brand-sub{display:inline-block;line-height:1.2;vertical-align:baseline;margin:0}
+.brand-title{font-weight:600;letter-spacing:.01em}
+.brand-version,.brand-sub{font-size:11px;font-variant-numeric:tabular-nums}
+.brand-dot,.welcome-dot{display:inline-block;flex:none;width:6px;height:6px;min-width:6px;min-height:6px;padding:0;border-radius:50%;background:currentColor;vertical-align:middle;position:relative;top:-.5px;line-height:0;font-size:0;overflow:hidden}
+.brand-dot{background:#d4a259}
+.welcome-dot{background:#4ecdc4}
+
+/* Step badge */
+.step-badge{display:inline-flex;align-items:center;justify-content:center;flex:none;width:22px;height:22px;padding:0;border-radius:50%;font-size:11px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;box-sizing:border-box}
+
+/* Settings tabs */
+.settings-tabs{display:flex;align-items:center;gap:6px;padding:4px;min-height:40px;overflow:visible;box-sizing:border-box}
+.settings-tab-btn{display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 14px;border-radius:999px;line-height:1;font-size:13px;white-space:nowrap;box-sizing:border-box;flex:none}
+
+/* Welcome steps */
+.welcome-steps{list-style:none;margin:0;padding:0;counter-reset:rea-step;display:grid;gap:12px}
+.welcome-steps>li{counter-increment:rea-step;display:grid;grid-template-columns:24px 1fr;column-gap:12px;align-items:start;line-height:1.5}
+.welcome-steps>li::before{content:counter(rea-step,decimal-leading-zero);display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:8px;font-size:11px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;color:#e2b46e;background:rgba(212,162,89,.12);border:1px solid rgba(212,162,89,.32);box-sizing:border-box}
+
+/* Welcome template */
+.welcome-template{display:flex;flex-direction:column;gap:6px;align-items:stretch}
+.welcome-template-head{display:flex;align-items:center;gap:7px;line-height:1.3}
+.welcome-template-head .icon,.welcome-template-head svg{width:16px;height:16px;color:#d4a259;stroke:#d4a259;flex:none}
+.welcome-key{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 7px;border-radius:6px;font:600 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;vertical-align:middle;box-sizing:border-box;color:#e2b46e;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);box-shadow:inset 0 -1px 0 rgba(0,0,0,.4)}
+kbd.welcome-key{margin:0 2px}
+
+/* Plan status */
+.plan-status-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;line-height:0;vertical-align:middle}
+.plan-status-icon .icon{width:16px;height:16px}
+.plan-status-icon.pending,.plan-status-icon[data-status='pending']{color:rgba(255,255,255,.38)}
+.plan-status-icon.running,.plan-status-icon[data-status='running']{color:#e2b46e}
+.plan-status-icon.done,.plan-status-icon[data-status='done']{color:#4ecdc4}
+.plan-status-icon.skipped,.plan-status-icon[data-status='skipped']{color:rgba(255,255,255,.28)}
+
+/* Rail, panels, pills */
+.rail-btn{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;line-height:1;box-sizing:border-box}
+.rail-btn .icon{width:18px;height:18px}
+.panel-header-actions{display:inline-flex;align-items:center;gap:6px;margin-left:auto;flex:none}
+.status-pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:999px;line-height:1;font-size:12px;white-space:nowrap;box-sizing:border-box}
+
+/* Modal */
+.modal-header{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;padding:0 18px;box-sizing:border-box}
+.modal-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-height:56px;padding:0 18px;box-sizing:border-box}
+.welcome-template-sub { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); font-weight: 400; }
+.welcome-steps li { display: block !important; position: relative; padding-left: 34px; line-height: 1.55; }
+.welcome-steps li::before { position: absolute; left: 0; top: 1px; }
+.brand-dot, .welcome-dot { background: transparent !important; width: auto !important; height: auto !important; border-radius: 0 !important; color: var(--muted) !important; margin: 0 4px; }
+.plan-item.status-done .plan-item-title { text-decoration: none !important; color: var(--text); }
+.plan-item.status-skipped .plan-item-title { text-decoration: line-through; color: var(--muted); }
+.rail-badge { top: 1px !important; right: 1px !important; font-size: 9px !important; line-height: 14px !important; min-width: 16px !important; height: 14px !important; padding: 0 4px !important; }
