@@ -7,23 +7,27 @@
   <link rel="stylesheet" href="../node_modules/highlight.js/styles/github-dark.min.css" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
-<body class="ui-simple">
+<body class="ui-simple" data-view="workbench">
   <div class="app-shell">
-    <!-- Top Header -->
-    <header class="topbar">
+    <!-- Top Floating Glass Bar -->
+    <header class="topbar glass-card">
       <div class="brand">
         <div class="brand-badge">
           <span class="brand-badge-glow"></span>
           <span class="brand-mark">REA</span>
         </div>
         <div class="brand-text">
-          <div class="brand-title">REA Studio <span id="brandVersion" class="brand-version">v—</span></div>
+          <div class="brand-title">REA Studio <span id="brandVersion" class="brand-version">v—</span> <span id="topbarTargetCrumb" class="topbar-crumb hidden"></span></div>
           <div id="brandSub" class="brand-sub">Model bilgisi yükleniyor <span class="brand-dot">·</span> Reverse Engineer Anything</div>
         </div>
       </div>
 
       <div class="status-cluster">
-        <div id="llmPill" class="status-pill status-stopped" title="Model Motoru Durumu">
+        <button id="btnAnalysisModeToggle" class="btn btn-outline btn-xs" title="Deep: tam kod/binary inceleme | Clean Room: yalnızca görünen davranış ve ekran kanıtı">
+          Deep Mod
+        </button>
+
+        <div id="llmPill" class="status-pill status-stopped" title="Model Motoru Durumu (Sağlık denetimi için tıkla)">
           <span class="dot"></span>
           <span id="llmPillText">Model: Bekleniyor</span>
         </div>
@@ -37,45 +41,65 @@
           <button id="btnUiAdvanced" type="button" title="Tüm paneller, kanıt defteri ve gelişmiş araçlar">Gelişmiş</button>
         </div>
 
-        <label class="toggle-chip advanced-only" title="Açık olursa model cevap öncesi daha uzun düşünür; kapalıyken çok daha hızlıdır">
-          <input type="checkbox" id="thinkingToggle" />
-          <span class="switch-track"><span class="switch-thumb"></span></span>
-          <span>Derin Düşünme</span>
-        </label>
+        <span class="topbar-divider advanced-only"></span>
 
-        <button id="btnAnalysisModeToggle" class="btn btn-outline btn-sm advanced-only" title="Deep: tam kod/binary inceleme | Clean Room: yalnızca görünen davranış ve ekran kanıtı">
-          Deep Mod
-        </button>
-
-        <span class="topbar-divider"></span>
-
-        <button id="btnRebuildOpen" class="btn btn-outline btn-sm" title="Toplanan kanıtlardan SPEC.md üretip sıfırdan kendi uygulamanı inşa et">
+        <button id="btnRebuildOpen" class="btn btn-outline btn-xs advanced-only" title="Toplanan kanıtlardan SPEC.md üretip sıfırdan kendi uygulamanı inşa et">
           Yeniden İnşa
         </button>
 
-        <button id="btnStartEngines" class="btn btn-primary btn-sm advanced-only">
+        <button id="btnStartEngines" class="btn btn-primary btn-xs advanced-only">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5Z" stroke-linejoin="round"/></svg>
           Motorları Başlat
         </button>
-        <button id="btnLogsToggle" class="btn btn-ghost btn-sm advanced-only" title="Sistem günlüğünü aç/kapat">
+        <button id="btnLogsToggle" class="btn btn-ghost btn-xs advanced-only" title="Sistem günlüğünü aç/kapat">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" stroke-linecap="round"/></svg>
           Günlük
         </button>
-        <button id="btnHealth" class="btn btn-ghost btn-sm advanced-only" title="Model, Ghidra, Java, ADB ve internet durumunu denetle">
+        <button id="btnHealth" class="btn btn-ghost btn-xs advanced-only" title="Model, Ghidra, Java, ADB ve internet durumunu denetle">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 12h4l2-5 3 10 2-5h7" stroke-linecap="round" stroke-linejoin="round"/></svg>
           Sağlık
         </button>
-        <button id="btnSettings" class="btn btn-ghost btn-sm" title="Motor ve araç ayarları">
+        <button id="btnSettings" class="btn btn-ghost btn-xs" title="Motor ve araç ayarları">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.96 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z" stroke-linecap="round" stroke-linejoin="round"/></svg>
           Ayarlar
         </button>
       </div>
     </header>
 
-    <!-- Main 3-column Workbench -->
-    <main class="workbench">
-      <!-- LEFT: Target Selection & Explorer -->
-      <aside class="panel panel-left">
+    <!-- Workspace Floating Dock Shell -->
+    <div class="workspace-shell">
+      <!-- Slim Activity Rail (5 Views) -->
+      <nav class="activity-rail glass-card" aria-label="Ana Görünümler">
+        <div class="rail-group">
+          <button class="rail-btn active" type="button" data-view-btn="workbench" title="İncele — Hedef & Sohbet (Ctrl+1)" aria-label="İncele">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5" stroke-linecap="round"/></svg>
+          </button>
+          <button class="rail-btn" type="button" data-view-btn="plan" title="İnceleme Planı & Modül Alt Sohbetleri (Ctrl+2)" aria-label="İnceleme Planı">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11" stroke-linecap="round"/><path d="M4 6h.01M4 12h.01M4 18h.01" stroke-linecap="round" stroke-width="2.4"/></svg>
+            <span id="railPlanBadge" class="rail-badge hidden"></span>
+          </button>
+          <button class="rail-btn" type="button" data-view-btn="knowledge" title="Kod & Kanıt Merkezi (Ctrl+3)" aria-label="Kod ve Kanıt">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 9l-3 3 3 3M16 9l3 3-3 3M13.5 7l-3 10" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="railKnowledgeBadge" class="rail-badge hidden"></span>
+          </button>
+          <button class="rail-btn" type="button" data-view-btn="rebuild" title="Yeniden İnşa Stüdyosu — Study → Spec → Build (Ctrl+4)" aria-label="Yeniden İnşa">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+        <div class="rail-group">
+          <button id="railLogsBtn" class="rail-btn" type="button" title="Sistem Günlüğü" aria-label="Sistem Günlüğü">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" stroke-linecap="round"/></svg>
+          </button>
+          <button id="railSettingsBtn" class="rail-btn" type="button" title="Ayarlar (Ctrl+,)" aria-label="Ayarlar">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.96 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+      </nav>
+
+      <!-- Main 3-column Floating Workbench -->
+      <main class="workbench">
+        <!-- LEFT: Target Selection & Explorer -->
+        <aside class="panel panel-left glass-card">
         <div class="panel-header">
           <div class="panel-title"><span class="step-badge">01</span><span>Hedef Uygulama / Oyun</span></div>
           <span class="panel-tag">SEÇ</span>
@@ -152,7 +176,7 @@
               <div class="explorer-meta" id="activeTargetMeta">Sol üstten bir PC dosyası veya telefon paketi açın</div>
             </div>
           </div>
-          <div id="targetActionsRow" class="hidden" style="display:flex; gap:6px; margin-bottom:6px;">
+          <div id="targetActionsRow" class="target-actions-row hidden">
             <button id="btnRunGhidraDeep" class="btn btn-outline btn-xs" type="button" title="Rizin (hızlı, 3-8 sn + önbellek) veya Ghidra ile fonksiyon haritası çıkar">Hızlı Derin Analiz Başlat</button>
           </div>
           <div id="targetProgress" class="progress-banner hidden"></div>
@@ -162,10 +186,10 @@
         </div>
       </aside>
 
-      <!-- CENTER: Feature Inspection Chat -->
-      <section class="panel panel-center">
+      <!-- CENTER: Feature Inspection Chat & Plan View -->
+      <section class="panel panel-center glass-card">
         <div class="panel-header">
-          <div class="panel-title"><span class="step-badge">02</span><span>Özellik İnceleme ve Adım Adım Anlatım</span></div>
+          <div class="panel-title"><span class="step-badge">02</span><span id="centerPanelHeading">Özellik İnceleme</span></div>
           <button id="btnClearChat" class="btn btn-ghost btn-xs">Sohbeti Temizle</button>
         </div>
 
@@ -181,7 +205,12 @@
           <button id="btnThreadAdd" class="thread-add-btn" type="button" title="Yeni sohbet sekmesi" aria-label="Yeni sohbet sekmesi">+</button>
         </div>
 
-        <details id="planDrawer" class="plan-drawer">
+        <div id="planMiniBar" class="plan-mini-bar">
+          <span class="plan-mini-label">İnceleme Planı: <strong id="planMiniText">Plan yok</strong></span>
+          <button id="btnOpenPlanView" class="btn btn-ghost btn-xs" type="button">Planı Aç →</button>
+        </div>
+
+        <details id="planDrawer" class="plan-drawer" open>
           <summary class="plan-summary">
             <span class="plan-summary-left">
               <strong>İnceleme Planı</strong>
@@ -238,6 +267,11 @@
                   <span class="switch-track"><span class="switch-thumb"></span></span>
                   <span>Görev Modu</span>
                 </label>
+                <label class="toggle-chip advanced-only" title="Açık olursa model cevap öncesi daha uzun düşünür; kapalıyken çok daha hızlıdır">
+                  <input type="checkbox" id="thinkingToggle" />
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                  <span>Derin Düşünme</span>
+                </label>
                 <span class="hint-text"><span class="welcome-key">Enter</span> Gönder <span class="welcome-dot">·</span> <span class="welcome-key">Shift+Enter</span> Satır</span>
               </div>
               <div class="composer-buttons">
@@ -252,8 +286,8 @@
         </div>
       </section>
 
-      <!-- RIGHT: Extracted Code & Basket -->
-      <aside class="panel panel-right">
+      <!-- RIGHT: Extracted Code, Basket & Knowledge Center -->
+      <aside class="panel panel-right glass-card">
         <div class="panel-header panel-header-right">
           <div class="tabs inline-tabs" role="tablist">
             <button class="tab-btn active" data-code-tab="extracted" role="tab">Çıkarılanlar (<span id="extractedCount">0</span>)</button>
@@ -262,31 +296,36 @@
             <button class="tab-btn" data-code-tab="observations" role="tab">Gözlemler (<span id="observationCount">0</span>)</button>
             <button class="tab-btn" data-code-tab="questions" role="tab">Sorular (<span id="questionCount">0</span>)</button>
           </div>
-          <button id="btnExportBasket" class="btn btn-outline btn-xs icon-only" title="Seçili kodları Markdown dosyası olarak kaydet" aria-label="Seçili kodları Markdown dosyası olarak kaydet">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round"/></svg>
-          </button>
-        </div>
-
-        <div id="codeItemsList" class="code-items-list">
-          <div class="empty-note">Soldan bir sınıf/dosya seçtiğinde veya sohbet sırasında kod decompile edildiğinde gerçek kodlar burada toplanır.</div>
-        </div>
-
-        <div class="code-viewer">
-          <div class="code-viewer-bar">
-            <div class="code-viewer-info">
-              <div id="viewerTitle" class="viewer-title">Kod seçilmedi</div>
-              <div id="viewerSource" class="viewer-source">—</div>
-            </div>
-            <div class="viewer-actions">
-              <button id="btnExplainSelected" class="btn btn-secondary btn-xs" disabled>Modele Anlattır</button>
-              <button id="btnToggleBasketSelected" class="btn btn-outline btn-xs" disabled>Sepete Ekle</button>
-              <button id="btnCopySelected" class="btn btn-primary btn-xs" disabled>Kopyala</button>
-              <button id="btnRunXref" class="btn btn-outline btn-xs" disabled title="Seçili metot/adresi kimler çağırıyor">XREF</button>
-              <button id="btnRunFlow" class="btn btn-outline btn-xs" disabled title="Düğme → handler → servis → ağ ucu zinciri">Akış</button>
-              <button id="btnExtractConsts" class="btn btn-outline btn-xs" disabled title="Sabit/alan/enum çıkarımı">Sabitler</button>
-            </div>
+          <div class="panel-header-actions">
+            <button id="btnExportBasket" class="btn btn-outline btn-xs icon-only" title="Seçili kodları Markdown dosyası olarak kaydet" aria-label="Seçili kodları Markdown dosyası olarak kaydet">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round"/></svg>
+            </button>
+            <button id="btnCloseRightDrawer" class="btn btn-ghost btn-xs icon-only" type="button" title="Önizleme çekmecesini kapat" aria-label="Önizleme çekmecesini kapat">×</button>
           </div>
-          <pre class="code-viewer-pre"><code id="viewerCode" class="hljs">// İncelemek için bir kod parçası seçin...</code></pre>
+        </div>
+
+        <div class="knowledge-split">
+          <div id="codeItemsList" class="code-items-list">
+            <div class="empty-note">Soldan bir sınıf/dosya seçtiğinde veya sohbet sırasında kod decompile edildiğinde gerçek kodlar burada toplanır.</div>
+          </div>
+
+          <div class="code-viewer">
+            <div class="code-viewer-bar">
+              <div class="code-viewer-info">
+                <div id="viewerTitle" class="viewer-title">Kod seçilmedi</div>
+                <div id="viewerSource" class="viewer-source">—</div>
+              </div>
+              <div class="viewer-actions">
+                <button id="btnExplainSelected" class="btn btn-secondary btn-xs" disabled>Modele Anlattır</button>
+                <button id="btnToggleBasketSelected" class="btn btn-outline btn-xs" disabled>Sepete Ekle</button>
+                <button id="btnCopySelected" class="btn btn-primary btn-xs" disabled>Kopyala</button>
+                <button id="btnRunXref" class="btn btn-outline btn-xs" disabled title="Seçili metot/adresi kimler çağırıyor">XREF</button>
+                <button id="btnRunFlow" class="btn btn-outline btn-xs" disabled title="Düğme → handler → servis → ağ ucu zinciri">Akış</button>
+                <button id="btnExtractConsts" class="btn btn-outline btn-xs" disabled title="Sabit/alan/enum çıkarımı">Sabitler</button>
+              </div>
+            </div>
+            <pre class="code-viewer-pre"><code id="viewerCode" class="hljs">// İncelemek için bir kod parçası seçin...</code></pre>
+          </div>
         </div>
 
         <section id="analysisPanel" class="analysis-panel hidden" aria-label="Analiz sonuçları">
@@ -435,9 +474,10 @@
         </section>
       </aside>
     </main>
+    </div>
 
     <!-- Bottom Collapsible Log Drawer -->
-    <section id="logDrawer" class="log-drawer hidden">
+    <section id="logDrawer" class="log-drawer glass-card hidden">
       <div class="log-header">
         <span class="log-title"><span class="log-live"></span> Motor ve REA Sistem Günlüğü</span>
         <button id="btnClearLogs" class="btn btn-ghost btn-xs">Temizle</button>
@@ -457,87 +497,102 @@
         <button id="btnCloseSettings" class="btn btn-ghost btn-sm">Kapat</button>
       </div>
       <div class="modal-body">
-        <div class="form-section">
-          <div class="form-section-title">Model Seçimi</div>
-          <div class="form-group">
-            <label>Model Çalışma Modu</label>
-            <select id="setEngineMode" class="select-input">
-              <option value="embedded">Dahili Motor (Yerel GGUF — Bilgisayarda çalışır)</option>
-              <option value="external">Harici Sunucu / Bulut API (OpenAI, OpenRouter, DeepSeek, LM Studio...)</option>
-              <option value="cli">CLI / Abonelik Motoru (OpenCode, Claude CLI, Gemini CLI, Codex)</option>
-            </select>
-          </div>
+        <div class="settings-tabs" role="tablist" aria-label="Ayar sekmeleri">
+          <button class="settings-tab-btn active" type="button" data-settings-tab="model" role="tab">Model &amp; Bağlantı</button>
+          <button class="settings-tab-btn" type="button" data-settings-tab="advanced" role="tab">Gelişmiş &amp; Araçlar</button>
+          <button class="settings-tab-btn" type="button" data-settings-tab="system" role="tab">Sağlık &amp; Günlük</button>
+        </div>
 
-          <div class="form-group" id="groupCliConfig">
-            <label for="setCliProvider">CLI / Abonelik Sağlayıcısı</label>
-            <select id="setCliProvider" class="select-input">
-              <option value="opencode">OpenCode CLI (Ücretsiz & Abonelik Modelleri)</option>
-              <option value="claude">Claude Code CLI (Claude Pro / Max Aboneliği)</option>
-              <option value="gemini">Gemini CLI (Google Hesap Kotası)</option>
-              <option value="codex">Codex CLI (ChatGPT Plus / Pro Aboneliği)</option>
-            </select>
-            <div class="form-group" style="margin-top:8px;">
-              <label for="setCliModelSelect">CLI Model Seçimi</label>
-              <div style="display:flex; gap:8px; align-items:center;">
-                <select id="setCliModelSelect" class="select-input" style="flex:1;">
-                  <option value="">(CLI varsayılanı)</option>
-                </select>
-                <button id="btnFetchCliModels" class="btn btn-outline btn-xs" type="button">Modelleri Getir</button>
-              </div>
-              <input id="setCliModel" class="text-input" type="text" style="margin-top:6px;" placeholder="Listeden seç veya özel model adı yaz" />
-              <div id="cliModelFetchHint" class="form-hint">Sağlayıcı seçince modeller otomatik listelenir.</div>
-            </div>
-          </div>
-
-          <div class="form-group" id="groupModelSelect">
-            <label>Yerel GGUF Model Seçimi</label>
-            <select id="setModelPath" class="select-input"></select>
-          </div>
-
-          <div class="form-group" id="groupExternalPreset">
-            <label for="setExternalProviderPreset">Sağlayıcı Önayarları</label>
-            <select id="setExternalProviderPreset" class="select-input">
-              <option value="custom">Özel / Custom</option>
-              <option value="lmstudio">LM Studio (Yerel)</option>
-              <option value="ollama">Ollama (Yerel)</option>
-              <option value="openai">OpenAI API</option>
-              <option value="openrouter">OpenRouter API</option>
-              <option value="deepseek">DeepSeek API</option>
-              <option value="groq">Groq API</option>
-              <option value="gemini">Google Gemini (OpenAI API)</option>
-              <option value="local-proxy">Yerel Proxy (CLIProxyAPI / LiteLLM — Abonelik Köprüsü)</option>
-            </select>
-          </div>
-
-          <div class="form-group" id="groupExternalUrl">
-            <label>Sunucu / API Adresi (URL)</label>
-            <input id="setExternalUrl" class="text-input" type="text" placeholder="http://127.0.0.1:1234/v1" />
-          </div>
-
-          <div class="form-group" id="groupExternalApiKey">
-            <label for="setExternalApiKey">API Anahtarı (Bulut API'leri için)</label>
-            <div style="display:flex; gap:8px; align-items:center;">
-              <input id="setExternalApiKey" class="text-input" type="password" autocomplete="off" placeholder="sk-... (yerel sunucularda boş bırakılabilir)" style="flex:1;" />
-              <button id="btnToggleApiKey" class="btn btn-outline btn-xs" type="button">Göster</button>
-            </div>
-          </div>
-
-          <div class="form-group" id="groupExternalModel">
-            <label for="setExternalModelSelect">Harici Model Seçimi</label>
-            <div style="display:flex; gap:8px; align-items:center;">
-              <select id="setExternalModelSelect" class="select-input" style="flex:1;">
-                <option value="">(Önce "Modelleri Getir"e tıkla veya aşağıya yaz)</option>
+        <!-- Tab 1: Model & Bağlantı -->
+        <div class="settings-tab-pane" data-settings-pane="model">
+          <div class="form-section">
+            <div class="form-section-title">Model Seçimi</div>
+            <div class="form-group">
+              <label>Model Çalışma Modu</label>
+              <select id="setEngineMode" class="select-input">
+                <option value="embedded">Dahili Motor (Yerel GGUF — Bilgisayarda çalışır)</option>
+                <option value="external">Harici Sunucu / Bulut API (OpenAI, OpenRouter, DeepSeek, LM Studio...)</option>
+                <option value="cli">CLI / Abonelik Motoru (OpenCode, Claude CLI, Gemini CLI, Codex)</option>
               </select>
-              <button id="btnFetchExternalModels" class="btn btn-outline btn-xs" type="button">Modelleri Getir</button>
             </div>
-            <input id="setExternalModelName" class="text-input" type="text" style="margin-top:6px;" placeholder="Boş bırakılırsa sunucudaki ilk model kullanılır" />
-            <div id="externalModelFetchHint" class="form-hint">URL ve (gerekiyorsa) API anahtarını girdikten sonra <strong>Modelleri Getir</strong>'e tıkla.</div>
+
+            <div class="form-group" id="groupCliConfig">
+              <label for="setCliProvider">CLI / Abonelik Sağlayıcısı</label>
+              <select id="setCliProvider" class="select-input">
+                <option value="opencode">OpenCode CLI (Ücretsiz &amp; Abonelik Modelleri)</option>
+                <option value="claude">Claude Code CLI (Claude Pro / Max Aboneliği)</option>
+                <option value="gemini">Gemini CLI (Google Hesap Kotası)</option>
+                <option value="codex">Codex CLI (ChatGPT Plus / Pro Aboneliği)</option>
+              </select>
+              <div class="form-group">
+                <label for="setCliModelSelect">CLI Model Seçimi</label>
+                <div class="input-with-btn">
+                  <select id="setCliModelSelect" class="select-input">
+                    <option value="">(CLI varsayılanı)</option>
+                  </select>
+                  <button id="btnFetchCliModels" class="btn btn-outline btn-xs" type="button">Modelleri Getir</button>
+                </div>
+                <input id="setCliModel" class="text-input" type="text" placeholder="Listeden seç veya özel model adı yaz" />
+                <div id="cliModelFetchHint" class="form-hint">Sağlayıcı seçince modeller otomatik listelenir.</div>
+              </div>
+            </div>
+
+            <div class="form-group" id="groupModelSelect">
+              <label>Yerel GGUF Model Seçimi</label>
+              <select id="setModelPath" class="select-input"></select>
+            </div>
+
+            <div class="form-group" id="groupExternalPreset">
+              <label for="setExternalProviderPreset">Sağlayıcı Önayarları</label>
+              <select id="setExternalProviderPreset" class="select-input">
+                <option value="custom">Özel / Custom</option>
+                <option value="strata">Strata (Yerel Sunucu — otomatik bulunur)</option>
+                <option value="lmstudio">LM Studio (Yerel)</option>
+                <option value="ollama">Ollama (Yerel)</option>
+                <option value="openai">OpenAI API</option>
+                <option value="openrouter">OpenRouter API</option>
+                <option value="deepseek">DeepSeek API</option>
+                <option value="groq">Groq API</option>
+                <option value="gemini">Google Gemini (OpenAI API)</option>
+                <option value="local-proxy">Yerel Proxy (CLIProxyAPI / LiteLLM — Abonelik Köprüsü)</option>
+              </select>
+            </div>
+
+            <div class="form-group" id="groupExternalUrl">
+              <label>Sunucu / API Adresi (URL)</label>
+              <div class="input-with-btn">
+                <input id="setExternalUrl" class="text-input" type="text" placeholder="http://127.0.0.1:1234/v1" />
+                <button id="btnDetectStrata" class="btn btn-outline btn-xs" type="button">Strata'yı Bul</button>
+              </div>
+              <div id="strataDetectHint" class="form-hint">Strata açıkken gerçek portu ve yüklü modeli bulur; hiçbir uygulamayı kapatmaz.</div>
+            </div>
+
+            <div class="form-group" id="groupExternalApiKey">
+              <label for="setExternalApiKey">API Anahtarı (Bulut API'leri için)</label>
+              <div class="input-with-btn">
+                <input id="setExternalApiKey" class="text-input" type="password" autocomplete="off" placeholder="sk-... (yerel sunucularda boş bırakılabilir)" />
+                <button id="btnToggleApiKey" class="btn btn-outline btn-xs" type="button">Göster</button>
+              </div>
+            </div>
+
+            <div class="form-group" id="groupExternalModel">
+              <label for="setExternalModelSelect">Harici Model Seçimi</label>
+              <div class="input-with-btn">
+                <select id="setExternalModelSelect" class="select-input">
+                  <option value="">(Önce "Modelleri Getir"e tıkla veya aşağıya yaz)</option>
+                </select>
+                <button id="btnFetchExternalModels" class="btn btn-outline btn-xs" type="button">Modelleri Getir</button>
+              </div>
+              <input id="setExternalModelName" class="text-input" type="text" placeholder="Boş bırakılırsa sunucudaki ilk model kullanılır" />
+              <div id="externalModelFetchHint" class="form-hint">URL ve (gerekiyorsa) API anahtarını girdikten sonra <strong>Modelleri Getir</strong>'e tıkla.</div>
+            </div>
           </div>
         </div>
 
-        <details class="settings-drawer">
-          <summary>Gelişmiş Ayarlar (Genelde değiştirmen gerekmez)</summary>
-          <div class="drawer-body">
+        <!-- Tab 2: Gelişmiş & Araçlar -->
+        <div class="settings-tab-pane hidden" data-settings-pane="advanced">
+          <div class="form-section">
+            <div class="form-section-title">Bağlam &amp; CLI</div>
             <div class="form-row">
               <div class="form-group">
                 <label>Bağlam Penceresi (Context Size)</label>
@@ -562,8 +617,10 @@
                 <option value="off">Gönderme (OpenAI / Groq / Gemini / OpenRouter uyumlu)</option>
               </select>
             </div>
+          </div>
 
-            <div class="form-section-title" style="margin-top:6px;">Model Profilleri (Sıcaklık &amp; Bağlam)</div>
+          <div class="form-section">
+            <div class="form-section-title">Model Profilleri (Sıcaklık &amp; Bağlam)</div>
             <div class="form-row">
               <div class="form-group">
                 <label>Çıkarıcı Model</label>
@@ -604,8 +661,10 @@
                 </select>
               </div>
             </div>
+          </div>
 
-            <div class="form-section-title" style="margin-top:6px;">Harici Araç Yolları (Otomatik algılanır)</div>
+          <div class="form-section">
+            <div class="form-section-title">Harici Araç Yolları (Otomatik algılanır)</div>
             <div class="form-group">
               <label>ADB Yolu (REA_ADB_PATH)</label>
               <input id="setAdbPath" class="text-input" type="text" />
@@ -627,7 +686,20 @@
               <input id="setTesseractPath" class="text-input" type="text" placeholder="C:\Program Files\Tesseract-OCR\tesseract.exe" />
             </div>
           </div>
-        </details>
+        </div>
+
+        <!-- Tab 3: Sağlık & Günlük -->
+        <div class="settings-tab-pane hidden" data-settings-pane="system">
+          <div class="settings-system-card">
+            <div class="form-section-title">Sistem Araçları &amp; Tanı</div>
+            <p class="form-hint">Bağlı motorların, Rizin/Ghidra araçlarının, ADB ve Java ortamının durumunu buradan denetleyebilir veya canlı sistem günlüğünü açabilirsin.</p>
+            <div class="rebuild-actions">
+              <button id="btnSettingsOpenHealth" class="btn btn-secondary btn-sm" type="button">Sağlık Denetimini Aç</button>
+              <button id="btnSettingsToggleLogs" class="btn btn-outline btn-sm" type="button">Sistem Günlüğünü Aç/Kapat</button>
+              <button id="btnSettingsRestartEngines" class="btn btn-outline btn-sm" type="button">Motorları Yeniden Başlat</button>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="modal-footer">
         <span class="modal-hint">Kaydettiğinde motorlar yeniden başlatılır.</span>
@@ -689,7 +761,7 @@
 
   <!-- Rebuild Modal (Study -> Spec -> Build) -->
   <div id="rebuildModal" class="modal-backdrop hidden">
-    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="rebuildTitle" style="max-width:760px;">
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="rebuildTitle">
       <div class="modal-header">
         <div>
           <div class="modal-eyebrow">STUDY → SPEC → BUILD</div>
@@ -698,38 +770,40 @@
         <button id="btnCloseRebuild" class="btn btn-ghost btn-sm" type="button">Kapat</button>
       </div>
       <div class="modal-body">
-        <div class="form-row">
-          <div class="form-group">
-            <label for="rebuildStack">Hedef Teknoloji Yığını</label>
-            <select id="rebuildStack" class="select-input">
-              <option value="electron">Electron + HTML/CSS/JS (Masaüstü)</option>
-              <option value="web">Web Uygulaması (HTML/CSS/JS)</option>
-              <option value="nodejs">Node.js CLI / Sunucu</option>
-              <option value="python">Python Uygulaması</option>
-              <option value="rust">Rust Uygulaması</option>
-              <option value="flutter">Flutter (Mobil / Masaüstü)</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label for="rebuildOutputDir">Çıktı Klasörü</label>
-            <div style="display:flex; gap:6px;">
-              <input id="rebuildOutputDir" class="text-input" type="text" placeholder="Yeni projenin yazılacağı klasör" style="flex:1;" />
-              <button id="btnPickRebuildDir" class="btn btn-outline btn-xs" type="button">Seç</button>
+        <div class="rebuild-grid">
+          <div class="rebuild-config">
+            <div class="form-group">
+              <label for="rebuildStack">Hedef Teknoloji Yığını</label>
+              <select id="rebuildStack" class="select-input">
+                <option value="electron">Electron + HTML/CSS/JS (Masaüstü)</option>
+                <option value="web">Web Uygulaması (HTML/CSS/JS)</option>
+                <option value="nodejs">Node.js CLI / Sunucu</option>
+                <option value="python">Python Uygulaması</option>
+                <option value="rust">Rust Uygulaması</option>
+                <option value="flutter">Flutter (Mobil / Masaüstü)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="rebuildOutputDir">Çıktı Klasörü</label>
+              <div class="input-with-btn">
+                <input id="rebuildOutputDir" class="text-input" type="text" placeholder="Yeni projenin yazılacağı klasör" />
+                <button id="btnPickRebuildDir" class="btn btn-outline btn-xs" type="button">Seç</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="rebuildGoal">Ne İnşa Etmek İstiyorsun?</label>
+              <textarea id="rebuildGoal" class="text-input" rows="4" placeholder="Örn: İncelediğimiz ekranlara ve gözlemlere göre modern, hızlı bir dosya indirme yöneticisi yap."></textarea>
+              <div class="form-hint">Clean Room modunda yalnızca ekran görüntüsü, gözlem defteri ve web kanıtları kullanılır; kaynak kod kesinlikle dahil edilmez.</div>
+            </div>
+            <div class="rebuild-actions">
+              <button id="btnRebuildSpec" class="btn btn-secondary btn-sm" type="button">1. SPEC.md Üret</button>
+              <button id="btnRebuildStart" class="btn btn-primary btn-sm" type="button">2. CLI ile Sıfırdan İnşa Et</button>
+              <button id="btnRebuildAbort" class="btn btn-outline btn-sm hidden" type="button">Durdur</button>
+              <button id="btnRebuildOpenDir" class="btn btn-ghost btn-sm" type="button">Klasörü Aç</button>
             </div>
           </div>
+          <pre id="rebuildLog" class="code-preview">Hazır. Önce çıktı klasörü seçip 1. adımda SPEC.md üretebilir, ardından 2. adımda bağlı CLI kodlama ajanı (Claude / OpenCode / Codex / Gemini) ile sıfırdan inşa başlatabilirsin.</pre>
         </div>
-        <div class="form-group">
-          <label for="rebuildGoal">Ne İnşa Etmek İstiyorsun?</label>
-          <textarea id="rebuildGoal" class="text-input" rows="3" placeholder="Örn: İncelediğimiz ekranlara ve gözlemlere göre modern, hızlı bir dosya indirme yöneticisi yap."></textarea>
-          <div class="form-hint">Clean Room modunda yalnızca ekran görüntüsü, gözlem defteri ve web kanıtları kullanılır; kaynak kod kesinlikle dahil edilmez.</div>
-        </div>
-        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-          <button id="btnRebuildSpec" class="btn btn-secondary btn-sm" type="button">1. SPEC.md Üret</button>
-          <button id="btnRebuildStart" class="btn btn-primary btn-sm" type="button">2. CLI ile Sıfırdan İnşa Et</button>
-          <button id="btnRebuildAbort" class="btn btn-outline btn-sm hidden" type="button">Durdur</button>
-          <button id="btnRebuildOpenDir" class="btn btn-ghost btn-sm" type="button">Klasörü Aç</button>
-        </div>
-        <pre id="rebuildLog" class="code-preview" style="max-height:220px; overflow:auto; font-size:12px; padding:10px; white-space:pre-wrap;">Hazır. Önce çıktı klasörü seçip 1. adımda SPEC.md üretebilir, ardından 2. adımda bağlı CLI kodlama ajanı (Claude / OpenCode / Codex / Gemini) ile sıfırdan inşa başlatabilirsin.</pre>
       </div>
     </div>
   </div>

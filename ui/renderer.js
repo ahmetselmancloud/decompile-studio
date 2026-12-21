@@ -198,6 +198,8 @@ const els = {
   setContextSize: document.getElementById("setContextSize"),
   setExternalProviderPreset: document.getElementById("setExternalProviderPreset"),
   setExternalUrl: document.getElementById("setExternalUrl"),
+  btnDetectStrata: document.getElementById("btnDetectStrata"),
+  strataDetectHint: document.getElementById("strataDetectHint"),
   setExternalApiKey: document.getElementById("setExternalApiKey"),
   btnToggleApiKey: document.getElementById("btnToggleApiKey"),
   setExternalModelSelect: document.getElementById("setExternalModelSelect"),
@@ -2755,6 +2757,7 @@ function setSelectValueIncludingCustom(select, value, suffix = " (mevcut)") {
 
 const PROVIDER_PRESETS = {
   custom: { baseUrl: "", exampleModel: "", thinkingParam: "auto" },
+  strata: { baseUrl: "http://127.0.0.1:47831/v1", exampleModel: "", thinkingParam: "off" },
   lmstudio: { baseUrl: "http://127.0.0.1:1234/v1", exampleModel: "", thinkingParam: "auto" },
   ollama: { baseUrl: "http://127.0.0.1:11434/v1", exampleModel: "qwen2.5-coder:14b", thinkingParam: "auto" },
   openai: { baseUrl: "https://api.openai.com/v1", exampleModel: "gpt-4.1-mini", thinkingParam: "off" },
@@ -2764,6 +2767,12 @@ const PROVIDER_PRESETS = {
   gemini: { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", exampleModel: "gemini-2.5-flash", thinkingParam: "off" },
   "local-proxy": { baseUrl: "http://127.0.0.1:8317/v1", exampleModel: "", thinkingParam: "off" },
 };
+
+function syncStrataControls() {
+  const strata = els.setExternalProviderPreset?.value === "strata";
+  els.btnDetectStrata?.classList.toggle("hidden", !strata);
+  els.strataDetectHint?.classList.toggle("hidden", !strata);
+}
 
 function syncEngineModeFields() {
   const mode = els.setEngineMode.value;
@@ -2777,6 +2786,7 @@ function syncEngineModeFields() {
   els.groupExternalApiKey?.classList.toggle("hidden", !external);
   els.groupExternalUrl?.classList.toggle("hidden", !external);
   els.groupExternalThinkingMode?.classList.toggle("hidden", !external);
+  syncStrataControls();
 }
 
 els.setEngineMode.addEventListener("change", syncEngineModeFields);
@@ -2791,6 +2801,11 @@ els.setExternalProviderPreset?.addEventListener("change", (event) => {
   if (els.setExternalThinkingMode) {
     els.setExternalThinkingMode.value = preset.thinkingParam || "auto";
   }
+  if (event.target.value === "strata" && els.strataDetectHint) {
+    els.strataDetectHint.textContent =
+      "Strata açıkken gerçek portu ve yüklü modeli bulur; hiçbir uygulamayı kapatmaz.";
+  }
+  syncStrataControls();
 });
 
 els.btnToggleApiKey?.addEventListener("click", () => {
@@ -2823,29 +2838,91 @@ function populateRemoteModelSelect(selectEl, models, currentValue, defaultLabel)
   selectEl.value = currentValue || "";
 }
 
+async function detectStrata() {
+  if (!els.btnDetectStrata) return;
+  els.btnDetectStrata.disabled = true;
+  els.btnDetectStrata.textContent = "Aranıyor…";
+  if (els.strataDetectHint) els.strataDetectHint.textContent = "Strata yerel sunucusu ve yüklü model aranıyor…";
+  try {
+    const res = await api.detectStrata({
+      engineMode: "external",
+      externalProviderPreset: "strata",
+      externalBaseUrl: els.setExternalUrl?.value.trim() || "",
+      externalApiKey: els.setExternalApiKey?.value.trim() || "",
+    });
+    if (!res?.ok) {
+      if (els.strataDetectHint) {
+        els.strataDetectHint.textContent = res?.error || "Strata bulunamadı.";
+      }
+      return;
+    }
+    if (els.setExternalUrl) els.setExternalUrl.value = res.baseUrl || els.setExternalUrl.value;
+    populateRemoteModelSelect(
+      els.setExternalModelSelect,
+      res.models || [],
+      els.setExternalModelName?.value.trim() || "",
+      "(Otomatik — ilk model)",
+    );
+    if (!els.setExternalModelName?.value.trim() && res.models?.length === 1) {
+      els.setExternalModelName.value = res.models[0];
+    }
+    if (res.requiresApiKey) {
+      if (els.strataDetectHint) els.strataDetectHint.textContent = res.error;
+      return;
+    }
+    if (res.requiresLoad) {
+      const available = (res.availableModels || []).map((m) => m.label).join(", ");
+      if (els.strataDetectHint) {
+        els.strataDetectHint.textContent = available
+          ? `Strata bulundu (port ${res.port}), ancak yüklü model yok. Strata'da şu modeli yükle: ${available}.`
+          : `Strata bulundu (port ${res.port}), ancak yüklü model yok. Strata penceresinde bir model yükle.`;
+      }
+      return;
+    }
+    if (els.strataDetectHint) {
+      els.strataDetectHint.textContent = `Strata bulundu (port ${res.port}). Yüklü modeller: ${(res.models || []).join(", ")}.`;
+    }
+  } catch (err) {
+    if (els.strataDetectHint) els.strataDetectHint.textContent = `Hata: ${err?.message || String(err)}`;
+  } finally {
+    els.btnDetectStrata.disabled = false;
+    els.btnDetectStrata.textContent = "Strata'yı Bul";
+  }
+}
+
 async function fetchExternalModels() {
   if (!els.btnFetchExternalModels || !els.setExternalModelSelect) return;
+  const strata = els.setExternalProviderPreset?.value === "strata";
   const baseUrl = els.setExternalUrl.value.trim();
-  if (!baseUrl) {
+  if (!baseUrl && !strata) {
     if (els.externalModelFetchHint) els.externalModelFetchHint.textContent = "Önce Harici Sunucu URL'sini gir.";
     return;
   }
   els.btnFetchExternalModels.disabled = true;
   els.btnFetchExternalModels.textContent = "Getiriliyor…";
-  if (els.externalModelFetchHint) els.externalModelFetchHint.textContent = "Sunucudan modeller çekiliyor…";
+  if (els.externalModelFetchHint) {
+    els.externalModelFetchHint.textContent = strata
+      ? "Strata yerel sunucusu ve yüklü model aranıyor…"
+      : "Sunucudan modeller çekiliyor…";
+  }
   try {
     const res = await api.listRemoteModels({
       engineMode: "external",
+      externalProviderPreset: els.setExternalProviderPreset?.value || "custom",
       externalBaseUrl: baseUrl,
       externalApiKey: els.setExternalApiKey?.value.trim() || "",
       externalModelName: els.setExternalModelName.value.trim(),
     });
     if (!res?.ok) {
+      const available = (res?.strata?.availableModels || []).map((m) => m.label).join(", ");
       if (els.externalModelFetchHint) {
-        els.externalModelFetchHint.textContent = `Alınamadı: ${res?.error || "Bağlantı hatası"}`;
+        els.externalModelFetchHint.textContent = available
+          ? `${res?.error || "Strata'da yüklü model yok."} Yüklenebilir: ${available}.`
+          : `Alınamadı: ${res?.error || "Bağlantı hatası"}`;
       }
       return;
     }
+    if (res.strata?.baseUrl) els.setExternalUrl.value = res.strata.baseUrl;
     populateRemoteModelSelect(
       els.setExternalModelSelect,
       res.models || [],
@@ -2853,7 +2930,9 @@ async function fetchExternalModels() {
       "(Otomatik — ilk model)",
     );
     if (els.externalModelFetchHint) {
-      els.externalModelFetchHint.textContent = `${(res.models || []).length} model listelendi. Yukarıdan seçebilirsin.`;
+      els.externalModelFetchHint.textContent = res.strata
+        ? `Strata bulundu${res.strata.port ? ` (port ${res.strata.port})` : ""}. ${(res.models || []).length} model yüklü.`
+        : `${(res.models || []).length} model listelendi. Yukarıdan seçebilirsin.`;
     }
   } catch (err) {
     if (els.externalModelFetchHint) {
@@ -2899,6 +2978,10 @@ async function fetchCliModels() {
     els.btnFetchCliModels.textContent = "Modelleri Getir";
   }
 }
+
+els.btnDetectStrata?.addEventListener("click", () => {
+  detectStrata();
+});
 
 els.btnFetchExternalModels?.addEventListener("click", () => {
   fetchExternalModels();
@@ -3766,3 +3849,136 @@ api.onEvent("session:updated", () => {
 });
 
 refreshInvestigationPlan();
+
+// ===== Activity Rail shell (Obsidian Dark Glass) =====
+(function initActivityRailShell() {
+  const $ = (id) => document.getElementById(id);
+  const body = document.body;
+  const HEADINGS = {
+    workbench: "Özellik İnceleme",
+    plan: "İnceleme Planı & Alt Sohbetler",
+  };
+
+  function switchMainView(view) {
+    if (view === "rebuild") {
+      document.getElementById("btnRebuildOpen")?.click();
+      return;
+    }
+    body.dataset.view = view;
+    document.querySelectorAll("[data-view-btn]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.viewBtn === view);
+    });
+    const heading = $("centerPanelHeading");
+    if (heading && HEADINGS[view]) heading.textContent = HEADINGS[view];
+    if (view === "plan") {
+      const drawer = (typeof planEls !== "undefined" && planEls?.drawer) || $("planDrawer");
+      if (drawer) drawer.open = true;
+    }
+  }
+  window.switchMainView = switchMainView;
+
+  const closeRightDrawer = () => body.classList.remove("right-drawer-open");
+  const isModalOpen = () =>
+    Array.from(document.querySelectorAll(".modal-backdrop")).some(
+      (m) => !m.classList.contains("hidden"),
+    );
+
+  // --- Rail & topbar bindings ---
+  document.querySelectorAll("[data-view-btn]").forEach((btn) =>
+    btn.addEventListener("click", () => switchMainView(btn.dataset.viewBtn)));
+  $("btnOpenPlanView")?.addEventListener("click", () => switchMainView("plan"));
+  $("railLogsBtn")?.addEventListener("click", () => $("btnLogsToggle")?.click());
+  $("railSettingsBtn")?.addEventListener("click", () => $("btnSettings")?.click());
+  $("btnCloseRightDrawer")?.addEventListener("click", closeRightDrawer);
+  $("llmPill")?.addEventListener("click", () => $("btnHealth")?.click());
+
+  // --- Keyboard shortcuts ---
+  window.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && !e.altKey && !e.shiftKey) {
+      const map = { "1": "workbench", "2": "plan", "3": "knowledge", "4": "rebuild" };
+      if (map[e.key]) {
+        e.preventDefault();
+        switchMainView(map[e.key]);
+      } else if (e.key === ",") {
+        e.preventDefault();
+        $("btnSettings")?.click();
+      }
+    } else if (e.key === "Escape") {
+      if (!isModalOpen() && body.classList.contains("right-drawer-open")) closeRightDrawer();
+    }
+  });
+
+  // --- Settings tabs & actions ---
+  function setSettingsTab(tab) {
+    document.querySelectorAll("[data-settings-tab]").forEach((b) =>
+      b.classList.toggle("active", b.dataset.settingsTab === tab));
+    document.querySelectorAll("[data-settings-pane]").forEach((p) => {
+      const on = p.dataset.settingsPane === tab;
+      p.classList.toggle("active", on);
+      p.classList.toggle("hidden", !on);
+    });
+  }
+  document.querySelectorAll("[data-settings-tab]").forEach((b) =>
+    b.addEventListener("click", () => setSettingsTab(b.dataset.settingsTab)));
+  const settingsAction = (id, targetId) =>
+    $(id)?.addEventListener("click", () => {
+      $("settingsModal")?.classList.add("hidden");
+      $(targetId)?.click();
+    });
+  settingsAction("btnSettingsOpenHealth", "btnHealth");
+  settingsAction("btnSettingsToggleLogs", "btnLogsToggle");
+  settingsAction("btnSettingsRestartEngines", "btnStartEngines");
+  setSettingsTab(document.querySelector("[data-settings-tab].active")?.dataset.settingsTab || "model");
+
+  // --- Delegated list clicks ---
+  $("explorerList")?.addEventListener("click", (e) => {
+    if (!e.target.closest(".explorer-item")) return;
+    if (body.classList.contains("ui-simple") && body.dataset.view === "workbench")
+      body.classList.add("right-drawer-open");
+  });
+  const planList = (typeof planEls !== "undefined" && planEls?.list) || $("planItemsList");
+  planList?.addEventListener("click", (e) => {
+    if (e.target.closest("[data-plan-open], [data-plan-run]")) switchMainView("workbench");
+  });
+
+  // --- MutationObserver sync helpers ---
+  function observeText(srcId, handler) {
+    const src = $(srcId);
+    if (!src) return;
+    const run = () => handler((src.textContent || "").trim());
+    new MutationObserver(run).observe(src, { childList: true, characterData: true, subtree: true });
+    run();
+  }
+  observeText("planProgressText", (txt) => {
+    const mini = $("planMiniText");
+    if (mini) mini.textContent = txt;
+    const badge = $("railPlanBadge");
+    if (badge) {
+      badge.textContent = txt.split(" ")[0] || txt;
+      badge.classList.toggle("hidden", !txt || /Plan yok/i.test(txt));
+    }
+  });
+  observeText("activeTargetName", (txt) => {
+    const crumb = $("topbarTargetCrumb");
+    if (!crumb) return;
+    const empty = !txt || /Henüz hedef seçilmedi/i.test(txt);
+    crumb.textContent = empty ? "" : txt;
+    crumb.classList.toggle("hidden", empty);
+  });
+  const updateKnowledgeBadge = () => {
+    const sum = ["extractedCount", "basketCount", "evidenceCount"].reduce(
+      (acc, id) => acc + (parseInt($(id)?.textContent, 10) || 0), 0);
+    const badge = $("railKnowledgeBadge");
+    if (!badge) return;
+    badge.textContent = String(sum);
+    badge.classList.toggle("hidden", sum === 0);
+  };
+  ["extractedCount", "basketCount", "evidenceCount"].forEach((id) => {
+    const el = $(id);
+    if (el) new MutationObserver(updateKnowledgeBadge)
+      .observe(el, { childList: true, characterData: true, subtree: true });
+  });
+  updateKnowledgeBadge();
+
+  switchMainView("workbench");
+})();
