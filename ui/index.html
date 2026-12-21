@@ -18,7 +18,7 @@
         </div>
         <div class="brand-text">
           <div class="brand-title">REA Studio <span id="brandVersion" class="brand-version">v—</span> <span id="topbarTargetCrumb" class="topbar-crumb hidden"></span></div>
-          <div id="brandSub" class="brand-sub">Model bilgisi yükleniyor <span class="brand-dot">·</span> Reverse Engineer Anything</div>
+          <div id="brandSub" class="brand-sub sr-only">Model bilgisi yükleniyor <span class="brand-dot">·</span> Reverse Engineer Anything</div>
         </div>
       </div>
 
@@ -41,34 +41,16 @@
           <button id="btnUiAdvanced" type="button" title="Tüm paneller, kanıt defteri ve gelişmiş araçlar">Gelişmiş</button>
         </div>
 
-        <span class="topbar-divider advanced-only"></span>
-
-        <button id="btnRebuildOpen" class="btn btn-outline btn-xs advanced-only" title="Toplanan kanıtlardan SPEC.md üretip sıfırdan kendi uygulamanı inşa et">
-          Yeniden İnşa
-        </button>
-
-        <button id="btnStartEngines" class="btn btn-primary btn-xs advanced-only">
+        <button id="btnStartEngines" class="btn btn-primary btn-xs advanced-only" title="Model ve REA motorlarını başlat veya yeniden başlat">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5Z" stroke-linejoin="round"/></svg>
-          Motorları Başlat
-        </button>
-        <button id="btnLogsToggle" class="btn btn-ghost btn-xs advanced-only" title="Sistem günlüğünü aç/kapat">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" stroke-linecap="round"/></svg>
-          Günlük
-        </button>
-        <button id="btnHealth" class="btn btn-ghost btn-xs advanced-only" title="Model, Ghidra, Java, ADB ve internet durumunu denetle">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 12h4l2-5 3 10 2-5h7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          Sağlık
-        </button>
-        <button id="btnSettings" class="btn btn-ghost btn-xs" title="Motor ve araç ayarları">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.96 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          Ayarlar
+          Başlat
         </button>
       </div>
     </header>
 
     <!-- Workspace Floating Dock Shell -->
     <div class="workspace-shell">
-      <!-- Slim Activity Rail (5 Views) -->
+      <!-- Slim Activity Rail (Single Source of Navigation) -->
       <nav class="activity-rail glass-card" aria-label="Ana Görünümler">
         <div class="rail-group">
           <button class="rail-btn active" type="button" data-view-btn="workbench" title="İncele — Hedef & Sohbet (Ctrl+1)" aria-label="İncele">
@@ -82,15 +64,18 @@
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 9l-3 3 3 3M16 9l3 3-3 3M13.5 7l-3 10" stroke-linecap="round" stroke-linejoin="round"/></svg>
             <span id="railKnowledgeBadge" class="rail-badge hidden"></span>
           </button>
-          <button class="rail-btn" type="button" data-view-btn="rebuild" title="Yeniden İnşa Stüdyosu — Study → Spec → Build (Ctrl+4)" aria-label="Yeniden İnşa">
+          <button id="btnRebuildOpen" class="rail-btn" type="button" title="Yeniden İnşa Stüdyosu — Study → Spec → Build (Ctrl+4)" aria-label="Yeniden İnşa">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         </div>
         <div class="rail-group">
-          <button id="railLogsBtn" class="rail-btn" type="button" title="Sistem Günlüğü" aria-label="Sistem Günlüğü">
+          <button id="btnHealth" class="rail-btn" type="button" title="Sistem Sağlık Denetimi" aria-label="Sistem Sağlık Denetimi">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 12h4l2-5 3 10 2-5h7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button id="btnLogsToggle" class="rail-btn" type="button" title="Sistem Günlüğü" aria-label="Sistem Günlüğü">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" stroke-linecap="round"/></svg>
           </button>
-          <button id="railSettingsBtn" class="rail-btn" type="button" title="Ayarlar (Ctrl+,)" aria-label="Ayarlar">
+          <button id="btnSettings" class="rail-btn" type="button" title="Ayarlar (Ctrl+,)" aria-label="Ayarlar">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.96 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         </div>
@@ -101,8 +86,7 @@
         <!-- LEFT: Target Selection & Explorer -->
         <aside class="panel panel-left glass-card">
         <div class="panel-header">
-          <div class="panel-title"><span class="step-badge">01</span><span>Hedef Uygulama / Oyun</span></div>
-          <span class="panel-tag">SEÇ</span>
+          <div class="panel-title">Hedef</div>
         </div>
 
         <div class="tabs" role="tablist">
@@ -189,8 +173,8 @@
       <!-- CENTER: Feature Inspection Chat & Plan View -->
       <section class="panel panel-center glass-card">
         <div class="panel-header">
-          <div class="panel-title"><span class="step-badge">02</span><span id="centerPanelHeading">Özellik İnceleme</span></div>
-          <button id="btnClearChat" class="btn btn-ghost btn-xs">Sohbeti Temizle</button>
+          <div class="panel-title"><span id="centerPanelHeading">İnceleme</span></div>
+          <button id="btnClearChat" class="btn btn-ghost btn-xs">Temizle</button>
         </div>
 
         <div id="quickPrompts" class="quick-prompts advanced-only">
@@ -289,18 +273,21 @@
       <!-- RIGHT: Extracted Code, Basket & Knowledge Center -->
       <aside class="panel panel-right glass-card">
         <div class="panel-header panel-header-right">
-          <div class="tabs inline-tabs" role="tablist">
-            <button class="tab-btn active" data-code-tab="extracted" role="tab">Çıkarılanlar (<span id="extractedCount">0</span>)</button>
-            <button class="tab-btn" data-code-tab="basket" role="tab">Kod Sepetim (<span id="basketCount">0</span>)</button>
-            <button class="tab-btn" data-code-tab="evidence" role="tab">Kanıtlar (<span id="evidenceCount">0</span>)</button>
-            <button class="tab-btn" data-code-tab="observations" role="tab">Gözlemler (<span id="observationCount">0</span>)</button>
-            <button class="tab-btn" data-code-tab="questions" role="tab">Sorular (<span id="questionCount">0</span>)</button>
+          <div class="panel-header-top">
+            <span class="panel-title">Kod &amp; Kanıt</span>
+            <div class="panel-header-actions">
+              <button id="btnExportBasket" class="btn btn-outline btn-xs icon-only" title="Seçili kodları Markdown dosyası olarak kaydet" aria-label="Seçili kodları Markdown dosyası olarak kaydet">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round"/></svg>
+              </button>
+              <button id="btnCloseRightDrawer" class="btn btn-ghost btn-xs icon-only" type="button" title="Önizleme çekmecesini kapat" aria-label="Önizleme çekmecesini kapat">×</button>
+            </div>
           </div>
-          <div class="panel-header-actions">
-            <button id="btnExportBasket" class="btn btn-outline btn-xs icon-only" title="Seçili kodları Markdown dosyası olarak kaydet" aria-label="Seçili kodları Markdown dosyası olarak kaydet">
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round"/></svg>
-            </button>
-            <button id="btnCloseRightDrawer" class="btn btn-ghost btn-xs icon-only" type="button" title="Önizleme çekmecesini kapat" aria-label="Önizleme çekmecesini kapat">×</button>
+          <div class="tabs inline-tabs" role="tablist">
+            <button class="tab-btn active" data-code-tab="extracted" role="tab">Çıkarılanlar <span id="extractedCount" class="tab-count">0</span></button>
+            <button class="tab-btn" data-code-tab="basket" role="tab">Sepet <span id="basketCount" class="tab-count">0</span></button>
+            <button class="tab-btn" data-code-tab="evidence" role="tab">Kanıt <span id="evidenceCount" class="tab-count">0</span></button>
+            <button class="tab-btn" data-code-tab="observations" role="tab">Gözlem <span id="observationCount" class="tab-count">0</span></button>
+            <button class="tab-btn" data-code-tab="questions" role="tab">Sorular <span id="questionCount" class="tab-count">0</span></button>
           </div>
         </div>
 

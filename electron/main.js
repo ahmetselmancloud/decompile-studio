@@ -30,7 +30,8 @@ import { StudioSession } from "../backend/sessionPersistence.js";
 import { createResearchToolExecutor, getResearchToolDefs } from "../backend/researchMode.js";
 import { runHealthCheck } from "../backend/healthCheck.js";
 import { JobQueue } from "../backend/jobQueue.js";
-import { modelDisplayName, modelShortName } from "../backend/modelIdentity.js";
+import { isStrataSettings, modelDisplayName, modelShortName } from "../backend/modelIdentity.js";
+import { discoverStrataServer } from "../backend/strataServer.js";
 import crypto from "node:crypto";
 import { captureAdbScreenshot } from "../backend/screenCapture.js";
 import { findTesseract, ocrImage } from "../backend/ocr.js";
@@ -49,10 +50,13 @@ let currentSettings = loadSettings();
 ensureWorkspaceDirs(currentSettings);
 
 function modelIdentityPayload() {
+  // Strata ve benzeri sunucular teknik model kimliğinden farklı bir görünen ad
+  // bildirebilir; başlık ve arayüz etiketleri bu adı kullanır.
+  const discoveredName = llamaManager.activeExternalLabel || llamaManager.activeExternalModel;
   return {
     appVersion: app.getVersion(),
-    modelLabel: modelDisplayName(currentSettings, llamaManager.activeExternalModel),
-    modelShortLabel: modelShortName(currentSettings, 46, llamaManager.activeExternalModel),
+    modelLabel: modelDisplayName(currentSettings, discoveredName),
+    modelShortLabel: modelShortName(currentSettings, 46, discoveredName),
   };
 }
 
@@ -318,7 +322,7 @@ function createWindow() {
     height: 940,
     minWidth: 1120,
     minHeight: 720,
-    backgroundColor: "#070a12",
+    backgroundColor: "#0f1013",
     title: `REA Studio - ${modelIdentityPayload().modelShortLabel} & REA`,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -444,10 +448,22 @@ ipcMain.handle("models:list-remote", async (_ev, draftSettings = {}) => {
   }
   const health = await llamaManager.checkHealth({ ...merged, engineMode: "external" });
   if (!health.ok) {
-    return { ok: false, models: [], error: health.error || "Model listesi alınamadı." };
+    return {
+      ok: false,
+      models: [],
+      error: health.error || "Model listesi alınamadı.",
+      strata: health.strata || null,
+    };
   }
   const models = Array.isArray(health.models) ? [...new Set(health.models)].sort() : [];
-  return { ok: true, models, source: "live" };
+  return { ok: true, models, source: "live", strata: health.strata || null };
+});
+
+// "Strata'yı Bul": yalnızca okuma yapar, Strata'yı kapatmaz veya model
+// yüklemez. UI bulunan adresi ve yüklü modeli Ayarlar alanlarına taşır.
+ipcMain.handle("strata:detect", async (_ev, draftSettings = {}) => {
+  const merged = { ...currentSettings, ...draftSettings };
+  return await discoverStrataServer({ settings: merged });
 });
 
 ipcMain.handle("app:health-check", async () => {
@@ -472,6 +488,15 @@ ipcMain.handle("app:start-engines", async () => {
     reaClient.ensureConnected(currentSettings),
     llamaManager.ensureStarted(currentSettings),
   ]);
+  // Strata her açılışta farklı bir port seçebilir; keşfedilen gerçek adresi
+  // kaydet ki Ayarlar ekranı ve sonraki sağlık kontrolleri doğru yeri göstersin.
+  if (
+    isStrataSettings(currentSettings) &&
+    llamaManager.strataBaseUrl &&
+    llamaManager.strataBaseUrl !== currentSettings.externalBaseUrl
+  ) {
+    currentSettings = saveSettings({ externalBaseUrl: llamaManager.strataBaseUrl });
+  }
   // Harici modda model kimliği sunucunun /v1/models yanıtından gelmiş olabilir;
   // başlık ve arayüz etiketleri bu gerçek kimlikle yenilenir.
   const identity = modelIdentityPayload();

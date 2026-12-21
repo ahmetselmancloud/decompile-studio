@@ -3971,6 +3971,14 @@ refreshInvestigationPlan();
     crumb.textContent = empty ? "" : txt;
     crumb.classList.toggle("hidden", empty);
   });
+  observeText("llmPillText", (txt) => {
+    const pill = $("llmPill");
+    if (pill && txt) pill.title = `${txt} (Sağlık denetimi için tıkla)`;
+  });
+  observeText("reaPillText", (txt) => {
+    const pill = $("reaPill");
+    if (pill && txt) pill.title = txt;
+  });
   const updateKnowledgeBadge = () => {
     const sum = ["extractedCount", "basketCount", "evidenceCount"].reduce(
       (acc, id) => acc + (parseInt($(id)?.textContent, 10) || 0), 0);
