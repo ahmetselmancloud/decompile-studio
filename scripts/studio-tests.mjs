@@ -42,7 +42,23 @@ import {
 import { hashFileQuick, resolveRizinBinary } from "../backend/rizinFast.js";
 import { PlanStore, parsePlanJson } from "../backend/investigationPlan.js";
 import { Il2CppIndex } from "../backend/il2cppParser.js";
-import { enrichGhidraC, resolveWindowsCommandShell } from "../backend/ghidraTargeted.js";
+import {
+  DECOMPILE_TIMEOUT_SECS,
+  FAST_ANALYSIS_SCRIPT_SOURCE,
+  OVERSIZED_FN_BYTES,
+  enrichGhidraC,
+  parseHeadlessOutput,
+  quickFileFingerprint,
+  resolveWindowsCommandShell,
+} from "../backend/ghidraTargeted.js";
+import { computeQuickFingerprint, inspectPeBinary, searchBinaryStrings } from "../backend/peInspector.js";
+import { BinaryIndexStore } from "../backend/binaryIndexStore.js";
+import { computeDynamicHeapGb, spawnGuardedProcess } from "../backend/workerGuard.js";
+import { isSystemDll, resolveApiSet, resolveSuiteLinks } from "../backend/suiteIndexer.js";
+import { findContainingFunctionRva } from "../backend/backgroundScanner.js";
+import { expandTechnicalTerms, hubPenalty, hybridRetrieve } from "../backend/hybridRetrieval.js";
+import { formatFiveGateReport, runFiveEvidenceGates } from "../backend/evidenceGates.js";
+import { AgentBudgetTracker, formatPaginatedToolResult, maskOldObservations } from "../backend/contextGuard.js";
 import { extractZipEntryToFile, findZipEntry, listZipEntries, readZipEntryBuffer } from "../backend/zipLite.js";
 import {
   buildEvidencePrompt,
@@ -4216,6 +4232,498 @@ await testAsync("toolManager harici araçları algılar, sürüm karşılaştır
   assert.match(htmlSrc, /id="btnCheckToolUpdates"/);
   assert.doesNotMatch(htmlSrc, /id="quickPrompts"/);
 });
+
+// ---------------------------------------------------------------------------
+console.log("\n[39] Faz 1 — Büyük Ölçek Motoru (Streaming PE/.pdata, SQLite FTS5, Job Object, Fast Ghidra)");
+
+await testAsync("peInspector streaming açılış + .pdata + quickFingerprint + limitations döner", async () => {
+  const r = await inspectPeBinary(process.execPath);
+  assert.equal(r.ok, true);
+  assert.equal(r.quickFingerprint.length, 16);
+  assert.equal(await computeQuickFingerprint(process.execPath), r.quickFingerprint);
+  assert.ok(r.pdataStats.functionCount > 100);
+  assert.ok(Array.isArray(r.limitations));
+  assert.ok(r.fileSize > 0);
+});
+
+await testAsync("peInspector searchBinaryStrings streaming chunk + strings_scan_capped raporu", async () => {
+  const maxBytes = 4 * 1024 * 1024;
+  const info = await inspectPeBinary(process.execPath);
+  const r = await searchBinaryStrings(process.execPath, "node", { limit: 10, maxBytes, peInfo: info });
+  assert.equal(r.ok, true);
+  assert.ok(r.matches.length > 0 && r.matches.length <= 10);
+  if (info.fileSize > maxBytes) {
+    assert.ok(r.limitations.some((l) => l.code === "strings_scan_capped"));
+  }
+});
+
+test("BinaryIndexStore toplu indeks, sıcak tekrar kullanım, sayfalama, trigram & RVA araması", () => {
+  const store = new BinaryIndexStore(":memory:");
+  try {
+    const meta = {
+      path: "C:\\fx\\big.dll",
+      displayName: "big.dll",
+      arch: "x64",
+      quickFingerprint: "0123456789abcdef",
+      fileSize: 4096,
+      pdataCoverage: 0.92,
+    };
+    const mod = store.upsertModule(meta);
+    assert.equal(mod.reused, false);
+
+    const fns = Array.from({ length: 2000 }, (_, i) => ({
+      rva: 0x1000 + i * 16,
+      endRva: 0x1000 + i * 16 + 16,
+      size: 16,
+      name: `fn_item_${String(i).padStart(4, "0")}`,
+      nameSource: "pdata",
+    }));
+    fns.push({ rva: 0x20000, endRva: 0x20020, size: 32, name: "ExportedEntry", nameSource: "export" });
+    fns.push({ rva: 0, endRva: 0, size: 0, name: "kernel32.dll::Sleep", nameSource: "import", isExternal: true });
+    store.replaceFunctionsBatch(mod.id, fns);
+
+    const warm = store.upsertModule(meta);
+    assert.equal(warm.reused, true);
+
+    const p1 = store.queryExplorerItems({ moduleId: mod.id, offset: 0, limit: 50 });
+    const p2 = store.queryExplorerItems({ moduleId: mod.id, offset: 50, limit: 50 });
+    assert.equal(p1.items.length, 50);
+    assert.equal(p1.hasMore, true);
+    assert.equal(p1.items[0].name, "ExportedEntry");
+    assert.notEqual(p1.items[0].name, p2.items[0].name);
+
+    const byName = store.queryExplorerItems({ moduleId: mod.id, query: "item_1234", offset: 0, limit: 10 });
+    assert.ok(byName.items.some((x) => x.name === "fn_item_1234"));
+
+    const byRva = store.queryExplorerItems({ moduleId: mod.id, query: "0x20000", offset: 0, limit: 10 });
+    assert.ok(byRva.items.some((x) => x.name === "ExportedEntry"));
+
+    const cov = store.getModuleCoverage(mod.id);
+    assert.match(cov.summaryText, /L1 hazır/);
+    assert.match(cov.summaryText, /%92/);
+  } finally {
+    store.close();
+  }
+});
+
+test("BinaryIndexStore sıkıştırılmış decompile önbelleği ve 2-çökme karantina", () => {
+  const store = new BinaryIndexStore(":memory:");
+  try {
+    const code = "int f(void) {\n  return 42; // ğüş\n}\n".repeat(120);
+    store.putDecompileSuccess({ cacheKey: "ghidra:v3:fp:0x1000", rva: "0x1000", code, meta: { body: "1000..1040" } });
+    const hit = store.getDecompileCache("ghidra:v3:fp:0x1000");
+    assert.equal(hit.hit, true);
+    assert.equal(hit.quarantined, false);
+    assert.equal(hit.code, code);
+
+    const f1 = store.recordDecompileFailure({ cacheKey: "ghidra:v3:fp:0x2000", rva: "0x2000", errorCode: "timeout" });
+    assert.equal(f1.quarantined, false);
+    const f2 = store.recordDecompileFailure({ cacheKey: "ghidra:v3:fp:0x2000", rva: "0x2000", errorCode: "timeout" });
+    assert.equal(f2.quarantined, true);
+    assert.equal(store.getDecompileCache("ghidra:v3:fp:0x2000").quarantined, true);
+  } finally {
+    store.close();
+  }
+});
+
+test("workerGuard computeDynamicHeapGb dosya boyutu ve RAM tavanını doğru ölçekler", () => {
+  const MB = 1024 ** 2;
+  const GB = 1024 ** 3;
+  assert.equal(computeDynamicHeapGb(30 * MB, 32 * GB), 4);
+  assert.equal(computeDynamicHeapGb(150 * MB, 32 * GB), 8);
+  assert.equal(computeDynamicHeapGb(500 * MB, 32 * GB), 16);
+  assert.equal(computeDynamicHeapGb(2 * GB, 8 * GB), 4);
+});
+
+await testAsync("workerGuard spawnGuardedProcess normal çıkış ve < 2.5 sn abort öldürme", async () => {
+  const ok = await spawnGuardedProcess(process.execPath, ["-e", "process.stdout.write('tamam')"], {
+    memoryLimitMb: 512,
+    timeoutMs: 10_000,
+    useJobObject: true,
+  });
+  assert.equal(ok.code, 0);
+  assert.equal(ok.stdout, "tamam");
+  if (process.platform === "win32") assert.equal(ok.guardMode, "win32-job-object");
+
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 300);
+  const started = performance.now();
+  try {
+    const r = await spawnGuardedProcess(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], {
+      memoryLimitMb: 512,
+      timeoutMs: 15_000,
+      signal: ac.signal,
+      useJobObject: true,
+    });
+    assert.equal(r.aborted, true);
+    assert.ok(performance.now() - started < 2500);
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+await testAsync("ghidraTargeted fast pre-script, quickFileFingerprint ve START/DEFERRED/ERROR parser", async () => {
+  assert.equal(OVERSIZED_FN_BYTES, 65536);
+  assert.equal(DECOMPILE_TIMEOUT_SECS, 20);
+  for (const name of [
+    "Decompiler Switch Analysis",
+    "Decompiler Parameter ID",
+    "Aggressive Instruction Finder",
+    "Embedded Media",
+  ]) {
+    assert.ok(FAST_ANALYSIS_SCRIPT_SOURCE.includes(name), name);
+  }
+  const fp = await quickFileFingerprint(process.execPath);
+  assert.equal(fp.length, 16);
+
+  const output = [
+    "INFO  DecompileTargeted.java> ===REA_FN_START===0x1000|140000000|[140001000, 140001020] (GhidraScript)",
+    "INFO  DecompileTargeted.java> int ok_fn(void) { return 1; } (GhidraScript)",
+    "INFO  DecompileTargeted.java> ===REA_FN_END===0x1000 (GhidraScript)",
+    "INFO  DecompileTargeted.java> ===REA_FN_DEFERRED===0x2000|oversized_function|98304 (GhidraScript)",
+    "INFO  DecompileTargeted.java> ===REA_FN_ERROR===0x3000|timeout|decompiler timeout (GhidraScript)",
+  ].join("\n");
+  const parsed = parseHeadlessOutput(output);
+  assert.equal(parsed.get("0x1000").status, "ok");
+  assert.match(parsed.get("0x1000").rawC, /ok_fn/);
+  assert.equal(parsed.get("0x2000").status, "deferred");
+  assert.equal(parsed.get("0x2000").byteSize, 98304);
+  assert.equal(parsed.get("0x3000").status, "error");
+  assert.equal(parsed.get("0x3000").errorCode, "timeout");
+});
+
+test("Sayfalı Explorer IPC ve kapsama göstergesi preload/main/renderer arasında bağlıdır", () => {
+  const preloadSrc = fs.readFileSync(path.join(ROOT, "electron", "preload.cjs"), "utf8");
+  const mainSrc = fs.readFileSync(path.join(ROOT, "electron", "main.js"), "utf8");
+  const rendererSrc = fs.readFileSync(path.join(ROOT, "ui", "renderer.js"), "utf8");
+  assert.match(preloadSrc, /queryTargetItems/);
+  assert.match(mainSrc, /ipcMain\.handle\("target:query-items"/);
+  assert.match(rendererSrc, /api\.queryTargetItems\(/);
+  assert.match(rendererSrc, /target\.coverage\?\.summaryText/);
+});
+
+// ---------------------------------------------------------------------------
+console.log("\n[40] Faz 2 — Çok Modüllü Suite, L2 E8/XREF, Hibrit RRF, 5 Kanıt Kapısı ve Context Guard");
+
+function seedFaz2Store() {
+  const store = new BinaryIndexStore(":memory:");
+  const mod = store.upsertModule({
+    path: "C:\\fx\\suite\\app.exe",
+    displayName: "app.exe",
+    arch: "x64",
+    quickFingerprint: "f2f2f2f2f2f2f2f2",
+    fileSize: 8192,
+    pdataCoverage: 0.9,
+  });
+  const fn = (rva, name) => ({ rva, endRva: rva + 0x80, size: 0x80, name, nameSource: "pdata" });
+  const callers = Array.from({ length: 40 }, (_, i) => fn(0x10000 + i * 0x100, `noise_${i}`));
+  store.replaceFunctionsBatch(mod.id, [
+    fn(0x1000, "sync_worker"),
+    fn(0x2000, "sync_parent"),
+    fn(0x3000, "log_hub"),
+    ...callers,
+  ]);
+  store.replaceStringsBatch(mod.id, [{ fileOffset: 0x9000, rva: 0x9000, encoding: "ascii", value: "QuorumReplicaDesync" }]);
+  store.replaceEdgesBatch(mod.id, [
+    { srcRva: 0x1000, dstRva: 0x9000, kind: "string_xref", confidence: 0.95, siteRva: 0x1010 },
+    { srcRva: 0x2000, dstRva: 0x1000, kind: "call_direct", confidence: 0.9, siteRva: 0x2020 },
+    { srcRva: 0x1000, dstRva: 0x3000, kind: "call_direct", confidence: 0.9, siteRva: 0x1030 },
+    ...callers.map((c) => ({ srcRva: c.rva, dstRva: 0x3000, kind: "call_direct", confidence: 0.9, siteRva: c.rva + 4 })),
+  ]);
+  store.markStageL2(mod.id);
+  return { store, moduleId: mod.id };
+}
+
+test("suiteIndexer sistem DLL, API Set, forwarder zinciri ve link ayrımını çözer", () => {
+  assert.equal(isSystemDll("kernel32.dll"), true);
+  assert.equal(isSystemDll("api-ms-win-core-file-l1-1-0.dll"), true);
+  assert.equal(isSystemDll("appcore.dll"), false);
+  assert.equal(resolveApiSet("api-ms-win-crt-heap-l1-1-0.dll"), "ucrtbase.dll");
+
+  const mk = (id, imports = [], exports = []) => ({
+    moduleId: id,
+    path: `C:\\fx\\${id}.dll`,
+    imports,
+    delayImports: [],
+    exports,
+  });
+  const ex = (name, forwarder = null) => ({ name, ordinal: 1, rvaNum: 0x1000, forwarder });
+  const r = resolveSuiteLinks([
+    mk("a", [
+      { dll: "b.dll", name: "F" },
+      { dll: "kernel32.dll", name: "Sleep" },
+      { dll: "b.dll", name: "Missing" },
+    ]),
+    mk("b", [], [ex("F", "c.G")]),
+    mk("c", [], [ex("G", "d.H")]),
+    mk("d", [], [ex("H")]),
+  ]);
+  assert.equal(r.totalImports, 3);
+  assert.equal(r.resolved, 1);
+  assert.equal(r.systemLeafCount, 1);
+  assert.equal(r.unresolvedStubs, 1);
+  assert.ok(r.links.some((l) => l.kind === "forwarder" && l.targetDll === "d.dll"));
+});
+
+test("backgroundScanner findContainingFunctionRva binary search sınırlarını doğru çözer", () => {
+  const starts = Uint32Array.of(0x1000, 0x2000, 0x3000);
+  const ends = Uint32Array.of(0x1100, 0x2100, 0x3100);
+  assert.equal(findContainingFunctionRva(starts, ends, 0x1000), 0x1000);
+  assert.equal(findContainingFunctionRva(starts, ends, 0x2080), 0x2000);
+  assert.equal(findContainingFunctionRva(starts, ends, 0x30ff), 0x3000);
+  for (const miss of [0x0fff, 0x1100, 0x1800, 0x3100]) {
+    assert.equal(findContainingFunctionRva(starts, ends, miss), -1);
+  }
+});
+
+await testAsync("hybridRetrieval terim genişletme, IDF string XREF + 1-hop sırası ve hub bastırma", async () => {
+  const terms = expandTechnicalTerms("ağ senkronizasyon hatası");
+  for (const t of ["sync", "http", "error"]) assert.ok(terms.includes(t), t);
+  assert.ok(hubPenalty(500) < hubPenalty(2));
+
+  const { store, moduleId } = seedFaz2Store();
+  try {
+    const r = await hybridRetrieve({
+      indexStore: store,
+      moduleId,
+      query: "QuorumReplicaDesync",
+      limit: 10,
+      maxHops: 1,
+      maxGraphNodes: 50,
+    });
+    assert.equal(r.ok, true);
+    const order = r.candidates.map((c) => c.rva);
+    const rank = (rva) => (order.includes(rva) ? order.indexOf(rva) : Infinity);
+    assert.ok(rank(0x1000) < rank(0x2000), "string XREF tohumu 1-hop komşudan önde olmalı");
+    assert.ok(Number.isFinite(rank(0x2000)), "1-hop çağırıcı adaylara girmeli");
+    assert.ok(rank(0x2000) < rank(0x3000), "40 çağırıcılı hub bastırılmalı");
+  } finally {
+    store.close();
+  }
+});
+
+test("evidenceGates 5 deterministik kapı: uydurma adres, eksik kapsamda yok engeli ve uyumlu yanıt", () => {
+  const { store, moduleId } = seedFaz2Store();
+  const base = {
+    indexStore: store,
+    moduleId,
+    corpus: ["0x1000 sync_worker QuorumReplicaDesync"],
+    coverage: { stageL2: 1 },
+    limitations: [],
+  };
+  try {
+    const fake = runFiveEvidenceGates({ ...base, text: "Hata 0xdeadbeef adresinde oluşuyor." });
+    assert.equal(fake.gates.existence.passed, false);
+    assert.match(formatFiveGateReport(fake), /Doğrulanamayan adres/);
+
+    const partial = runFiveEvidenceGates({
+      ...base,
+      text: "Bu lisans kontrolü hiçbir yerde bulunmuyor.",
+      coverage: { stageL2: 0 },
+      limitations: [{ code: "packed_low_coverage" }],
+    });
+    assert.equal(partial.gates.coverage.blocked, true);
+
+    const good = runFiveEvidenceGates({
+      ...base,
+      text: 'sync_worker (0x1000) "QuorumReplicaDesync" dizgesine başvurur.',
+    });
+    assert.equal(good.passed, true);
+  } finally {
+    store.close();
+  }
+});
+
+test("contextGuard eski gözlem maskeleme, sayfalı kapsam ve stall/rejected takibi", () => {
+  const msgs = Array.from({ length: 5 }, (_, i) => ({
+    role: "tool",
+    tool_call_id: `t${i}`,
+    content: `obs${i}\n` + "x".repeat(2000),
+  }));
+  const out = maskOldObservations(msgs, { keepRecentTurns: 3 });
+  assert.ok(out[0].content.startsWith("[GÖZLEM MASKELENDİ"));
+  assert.ok(out[1].content.startsWith("[GÖZLEM MASKELENDİ"));
+  assert.equal(out[2].content, msgs[2].content);
+  assert.equal(out[4].content, msgs[4].content);
+
+  const page = formatPaginatedToolResult({
+    toolName: "hybrid_search",
+    items: [{ name: "a" }],
+    total: 9,
+    offset: 0,
+    limit: 1,
+    coverage: { summaryText: "L1 hazır · 500 fn" },
+    limitations: [{ code: "packed_low_coverage", message: "paketli" }],
+  });
+  assert.match(page.header, /Kapsam: L1 hazır/);
+  assert.match(page.header, /packed_low_coverage/);
+
+  const tracker = new AgentBudgetTracker({ maxConsecutiveEmpty: 2 });
+  assert.equal(tracker.recordStep({ newEvidenceCount: 0 }).stopReason, null);
+  assert.equal(tracker.recordStep({ newEvidenceCount: 0 }).stopReason, "stall_no_new_evidence");
+  tracker.recordRejected("0xdeadbeef", "yok");
+  tracker.recordRejected("0xdeadbeef", "yok");
+  assert.equal(tracker.formatRejectedPrompt().split("0xdeadbeef").length - 1, 1);
+});
+
+test("Faz 2 entegrasyonu: targetResolver ve agentOrchestrator yeni motorlara bağlıdır", () => {
+  const trSrc = fs.readFileSync(path.join(ROOT, "backend", "targetResolver.js"), "utf8");
+  const aoSrc = fs.readFileSync(path.join(ROOT, "backend", "agentOrchestrator.js"), "utf8");
+  assert.match(trSrc, /native-suite/);
+  assert.match(trSrc, /scanModuleL2/);
+  assert.match(aoSrc, /hybridRetrieve\(/);
+  assert.match(aoSrc, /maskOldObservations\(/);
+  assert.match(aoSrc, /runFiveEvidenceGates\(/);
+});
+
+// ---------------------------------------------------------------------------
+console.log("\n[41] Faz 3 — Dev Format Uzmanları (JS Bundle, Go/Rust/RTTI, Multi-DEX/Hermes/Flutter, IL2CPP)");
+{
+  const js = await import("../backend/jsBundleIndexer.js");
+  const nat = await import("../backend/nativeSymbols.js");
+  const dex = await import("../backend/dexFastPass.js");
+  const { createHash } = await import("node:crypto");
+
+  test("jsBundleIndexer minified webpack + inline SourceMap v3 + byte-offset formatlama + .node link", () => {
+    const map = { version: 3, sources: ["src/sync.ts", "src/native.ts"], names: ["syncHandler", "nativeCore"], mappings: "AAAA" };
+    const body = `(()=>{var __webpack_modules__={101:(e,t,n)=>{const a=require("./native_core.node");e.exports=function(x){return a.run(x)}},202:(e,t,n)=>{const s="${"x".repeat(5200)}";e.exports=s}};var c={};function r(i){if(c[i])return c[i].exports;var m=c[i]={exports:{}};__webpack_modules__[i](m,m.exports,r);return m.exports}r(101)})();`;
+    const code = `${body}\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,${Buffer.from(JSON.stringify(map)).toString("base64")}`;
+
+    assert.equal(js.isMinifiedBundle(code).isMinified, true);
+    const sm = js.extractSourceMapFromBundle(code);
+    assert.equal(sm.ok, true);
+    assert.deepEqual(sm.sources, map.sources);
+    assert.deepEqual(sm.names, map.names);
+    assert.deepEqual(js.parseSourceMapV3(JSON.stringify(map)).sources, map.sources);
+
+    const seg = js.segmentJsBundle(code);
+    assert.equal(seg.bundler, "webpack");
+    assert.ok(seg.segments.length >= 2);
+    const sliced = js.sliceAndFormatSegment(code, seg.segments[0]);
+    assert.ok(sliced.code.split("\n").length > 2);
+    assert.ok(js.extractRequireAddonLinks(code).some((l) => l.targetAddon.includes("native_core.node")));
+  });
+
+  test("nativeSymbols sentetik Go 1.20+ .gopclntab fonksiyon adlarını çözer", () => {
+    const names = ["main.SyncHandler", "net/http.(*Client).Do"];
+    const nameTab = Buffer.from(names.join("\0") + "\0");
+    const nameOff = 72;
+    const pclnOff = nameOff + nameTab.length;
+    const tabSize = (names.length * 2 + 1) * 4;
+    const buf = Buffer.alloc(pclnOff + tabSize + names.length * 44);
+    buf.writeUInt32LE(0xfffffff1, 0);
+    buf[6] = 1;
+    buf[7] = 8;
+    [2, 0, 0x401000, nameOff, pclnOff, pclnOff, pclnOff, pclnOff].forEach((v, i) =>
+      buf.writeBigUInt64LE(BigInt(v), 8 + i * 8),
+    );
+    nameTab.copy(buf, nameOff);
+    names.forEach((_, i) => {
+      const funcOff = tabSize + i * 44;
+      buf.writeUInt32LE(i * 0x40, pclnOff + i * 8);
+      buf.writeUInt32LE(funcOff, pclnOff + i * 8 + 4);
+      buf.writeUInt32LE(i * 0x40, pclnOff + funcOff);
+      buf.writeInt32LE(i ? names[0].length + 1 : 0, pclnOff + funcOff + 4);
+    });
+    buf.writeUInt32LE(0x80, pclnOff + 16);
+
+    const out = nat.parseGoPclntabBuffer(buf);
+    assert.equal(out.ok, true);
+    assert.equal(out.goLayout, "1.20+");
+    assert.deepEqual(out.functions.map((f) => f.name), names);
+  });
+
+  test("nativeSymbols MSVC RTTI demangling ve E8 rel32 maskeli bayt hash tutarlılığı", () => {
+    const rtti = nat.demangleMsvcRtti(".?AVSyncManager@net@@");
+    assert.equal(rtti.kind, "class");
+    assert.equal(rtti.demangled, "net::SyncManager");
+
+    const mkFn = (rel) => {
+      const b = Buffer.from([0x55, 0x48, 0x89, 0xe5, 0xe8, 0, 0, 0, 0, 0x5d, 0xc3]);
+      b.writeInt32LE(rel, 5);
+      return b;
+    };
+    const h1 = nat.normalizeFunctionBytesHash(mkFn(0x1234));
+    const h2 = nat.normalizeFunctionBytesHash(mkFn(-0x5678));
+    assert.match(h1, /^[0-9a-f]{16}$/);
+    assert.equal(h1, h2);
+  });
+
+  const makeSyntheticDex = (classes) => {
+    const n = classes.length;
+    const typeOff = 0x70 + n * 4;
+    const classOff = typeOff + n * 4;
+    const dataOff = classOff + n * 32;
+    const data = classes.map((c) => Buffer.from(`${String.fromCharCode(c.length)}${c}\0`));
+    const b = Buffer.alloc(dataOff + Buffer.concat(data).length);
+    b.write("dex\n035\0", 0);
+    [
+      [32, b.length], [36, 0x70], [40, 0x12345678],
+      [56, n], [60, 0x70], [64, n], [68, typeOff],
+      [96, n], [100, classOff], [104, b.length - dataOff], [108, dataOff],
+    ].forEach(([o, v]) => b.writeUInt32LE(v, o));
+    let off = dataOff;
+    data.forEach((d, i) => {
+      b.writeUInt32LE(off, 0x70 + i * 4);
+      b.writeUInt32LE(i, typeOff + i * 4);
+      [i, 1, 0xffffffff, 0, 0xffffffff, 0, 0, 0].forEach((v, j) => b.writeUInt32LE(v, classOff + i * 32 + j * 4));
+      d.copy(b, off);
+      off += d.length;
+    });
+    createHash("sha1").update(b.subarray(32)).digest().copy(b, 12);
+    let x = 1;
+    let y = 0;
+    for (const v of b.subarray(12)) {
+      x = (x + v) % 65521;
+      y = (y + x) % 65521;
+    }
+    b.writeUInt32LE(((y << 16) | x) >>> 0, 8);
+    return b;
+  };
+
+  test("dexFastPass Multi-DEX hızlı çözümleme ve sınıf çakışması (first DEX wins)", () => {
+    const d1 = makeSyntheticDex(["Lcom/app/Main;"]);
+    const d2 = makeSyntheticDex(["Lcom/app/Extra;", "Lcom/app/Main;"]);
+    const p2 = dex.parseDexHeaderAndClasses(d2);
+    assert.equal(p2.ok, true);
+    assert.ok(p2.classes.includes("com.app.Extra"));
+
+    const merged = dex.mergeMultiDex([
+      { name: "classes.dex", buffer: d1 },
+      { name: "classes2.dex", buffer: d2 },
+    ]);
+    assert.equal(merged.totalClasses, 2);
+    assert.equal(merged.collisionCount, 1);
+    assert.ok(merged.limitations.some((l) => l.code === "dex_class_collision"));
+  });
+
+  test("dexFastPass Hermes HBC V1 ve Flutter Dart AOT snapshot tespiti", () => {
+    const hbc = Buffer.alloc(128);
+    Buffer.from("c61fbc03c103191f", "hex").copy(hbc);
+    [[8, 97], [32, 128], [40, 420], [52, 1800]].forEach(([o, v]) => hbc.writeUInt32LE(v, o));
+    const hermes = dex.inspectHermesBytecode(hbc);
+    assert.equal(hermes.ok, true);
+    assert.equal(hermes.isHermesV1, true);
+    assert.equal(hermes.isNewArchitectureLikely, true);
+    assert.equal(hermes.functionCount, 420);
+
+    const flutter = dex.inspectFlutterAot(
+      Buffer.from("\x7fELF\0\0_kDartVmSnapshotData\0Dart 3.7.2 (stable)\0", "latin1"),
+    );
+    assert.equal(flutter.isFlutter, true);
+    assert.equal(flutter.dartVersionHint, "3.7.2");
+  });
+
+  test("Faz 3 entegrasyonu: IL2CPP çoktan-çoğa generic sharing ve targetResolver bağlantıları", () => {
+    const ilSrc = fs.readFileSync(path.join(ROOT, "backend", "il2cppParser.js"), "utf8");
+    const trSrc = fs.readFileSync(path.join(ROOT, "backend", "targetResolver.js"), "utf8");
+    assert.match(ilSrc, /resolveAllAddressLabels/);
+    assert.match(ilSrc, /getGenericSharingSummary/);
+    for (const mod of ["jsBundleIndexer", "nativeSymbols", "dexFastPass"]) {
+      assert.match(trSrc, new RegExp(`["']\\./${mod}\\.js["']`));
+    }
+  });
+}
 
 // ---------------------------------------------------------------------------
 try {

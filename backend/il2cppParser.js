@@ -753,6 +753,49 @@ export class Il2CppIndex {
   }
 
   /**
+   * Unity 2022.1+ tam generic paylaşımında (generic sharing) aynı native RVA'yı paylaşan
+   * tüm C# metot etiketlerini çoktan-çoğa (many-to-many) olarak döndürür.
+   */
+  resolveAllAddressLabels(rva) {
+    const methods = this.rvaToMethods.get(rva);
+    if (methods?.length) return [...methods];
+    const single = this.resolveAddressLabel(rva);
+    return single ? [single] : [];
+  }
+
+  getGenericSharingSummary({ sampleLimit = 20 } = {}) {
+    let sharedRvaCount = 0;
+    let totalSharedMethods = 0;
+    const samples = [];
+    for (const [rva, methods] of this.rvaToMethods.entries()) {
+      if (methods.length > 1) {
+        sharedRvaCount++;
+        totalSharedMethods += methods.length;
+        if (samples.length < sampleLimit) {
+          samples.push({ rva: `0x${rva.toString(16)}`, count: methods.length, methods: methods.slice(0, 6) });
+        }
+      }
+    }
+    const limitations =
+      sharedRvaCount > 0
+        ? [
+            {
+              code: "il2cpp_generic_sharing",
+              severity: "info",
+              message: `${sharedRvaCount} native RVA birden fazla C# generic metot tarafından paylaşılıyor (${totalSharedMethods} eşleşme).`,
+            },
+          ]
+        : [];
+    return {
+      mappedRvaCount: this.rvaToMethods.size,
+      sharedRvaCount,
+      totalSharedMethods,
+      samples,
+      limitations,
+    };
+  }
+
+  /**
    * Kenar çubuğu gezgini için öncelikli tip listesi üretir (oyun derlemeleri en üstte).
    */
   getExplorerItems(limit = 5000) {

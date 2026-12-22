@@ -1,15 +1,38 @@
 import crypto from "node:crypto";
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { WORKSPACE_DIR } from "../config/defaults.js";
+import { computeDynamicHeapGb, spawnGuardedProcess } from "./workerGuard.js";
 
-const DECOMP_CACHE_VERSION = 2;
+export const DECOMP_CACHE_VERSION = 3;
+export const OVERSIZED_FN_BYTES = 65536;
+export const DECOMPILE_TIMEOUT_SECS = 20;
+
+export const FAST_ANALYSIS_SCRIPT_SOURCE = `import ghidra.app.script.GhidraScript;
+import java.util.Map;
+
+public class ReaFastAnalysis extends GhidraScript {
+    private static final String[] SLOW = {
+        "Decompiler Switch Analysis",
+        "Decompiler Parameter ID",
+        "Aggressive Instruction Finder",
+        "Embedded Media"
+    };
+
+    @Override
+    public void run() throws Exception {
+        Map<String, String> options = getCurrentAnalysisOptionsAndValues(currentProgram);
+        for (String name : SLOW) {
+            if (options.containsKey(name)) {
+                setAnalysisOption(currentProgram, name, "false");
+            }
+        }
+    }
+}
+`;
 
 /**
  * Windows'ta .bat dosyasını çalıştırmak için cmd.exe'nin tam yolunu bulur.
- * PATH eksik veya kısıtlı olduğunda spawn("cmd.exe") ENOENT verebildiği için
- * ComSpec / SystemRoot üzerinden mutlak yol kullanılır.
  */
 export function resolveWindowsCommandShell(env = process.env) {
   const root = env.SystemRoot || env.windir || "C:\\Windows";
@@ -18,7 +41,7 @@ export function resolveWindowsCommandShell(env = process.env) {
     try {
       if (fs.existsSync(candidate)) return candidate;
     } catch {
-      // sıradaki adayı dene
+      // try next candidate
     }
   }
   return "cmd.exe";
@@ -48,36 +71,36 @@ public class DecompileTargeted extends GhidraScript {
         for (int pass = 0; pass < 2; pass++) {
             InstructionIterator it = listing.getInstructions(fn.getBody(), true);
             while (it.hasNext()) {
-            Instruction ins = it.next();
-            FlowType ft = ins.getFlowType();
-            if (ft.isJump() && !ft.isConditional() && !ins.getAddress().equals(fn.getEntryPoint()) && ins.getReferencesFrom().length > 0) {
-                Address to = ins.getReferencesFrom()[0].getToAddress();
-                if (to != null && to.isMemoryAddress() && !fn.getBody().contains(to)) {
-                    try {
-                        ins.setFlowOverride(FlowOverride.CALL_RETURN);
-                    } catch (Exception ignored) {}
-                }
-            }
-            if ((ft.isCall() || (ft.isJump() && !ft.isConditional())) && ins.getReferencesFrom().length > 0) {
-                Address to = ins.getReferencesFrom()[0].getToAddress();
-                if (to == null || !to.isMemoryAddress() || fn.getBody().contains(to)) continue;
-                if (fm.getFunctionAt(to) == null) {
-                    if (listing.getInstructionAt(to) == null) {
-                        DisassembleCommand d = new DisassembleCommand(to, new AddressSet(to, to), false);
-                        d.enableCodeAnalysis(false);
-                        d.applyTo(currentProgram, monitor);
+                Instruction ins = it.next();
+                FlowType ft = ins.getFlowType();
+                if (ft.isJump() && !ft.isConditional() && !ins.getAddress().equals(fn.getEntryPoint()) && ins.getReferencesFrom().length > 0) {
+                    Address to = ins.getReferencesFrom()[0].getToAddress();
+                    if (to != null && to.isMemoryAddress() && !fn.getBody().contains(to)) {
+                        try {
+                            ins.setFlowOverride(FlowOverride.CALL_RETURN);
+                        } catch (Exception ignored) {}
                     }
-                    Instruction ti = listing.getInstructionAt(to);
-                    Address endAddr = (ti != null) ? ti.getMaxAddress() : to;
-                    try {
-                        Function tf = fm.createFunction(null, to, new AddressSet(to, endAddr), SourceType.ANALYSIS);
-                        if (tf != null) {
-                            tf.setNoReturn(false);
-                            tf.setComment("REA_STUB");
-                        }
-                    } catch (Exception ignored) {}
                 }
-            }
+                if ((ft.isCall() || (ft.isJump() && !ft.isConditional())) && ins.getReferencesFrom().length > 0) {
+                    Address to = ins.getReferencesFrom()[0].getToAddress();
+                    if (to == null || !to.isMemoryAddress() || fn.getBody().contains(to)) continue;
+                    if (fm.getFunctionAt(to) == null) {
+                        if (listing.getInstructionAt(to) == null) {
+                            DisassembleCommand d = new DisassembleCommand(to, new AddressSet(to, to), false);
+                            d.enableCodeAnalysis(false);
+                            d.applyTo(currentProgram, monitor);
+                        }
+                        Instruction ti = listing.getInstructionAt(to);
+                        Address endAddr = (ti != null) ? ti.getMaxAddress() : to;
+                        try {
+                            Function tf = fm.createFunction(null, to, new AddressSet(to, endAddr), SourceType.ANALYSIS);
+                            if (tf != null) {
+                                tf.setNoReturn(false);
+                                tf.setComment("REA_STUB");
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                }
             }
         }
     }
@@ -89,50 +112,69 @@ public class DecompileTargeted extends GhidraScript {
             return;
         }
         String joined = String.join(",", args);
-        String[] rvas = joined.split("[,;\\\\s]+");
+        String[] tokens = joined.split("[,;\\\\s]+");
+        boolean forceOversized = false;
 
         long imageBaseOffset = currentProgram.getImageBase().getOffset();
         DecompInterface ifc = new DecompInterface();
         ifc.openProgram(currentProgram);
         try {
-            for (String raw : rvas) {
+            for (String raw : tokens) {
                 String clean = raw.trim();
                 if (clean.isEmpty()) continue;
-                long rva = clean.startsWith("0x") || clean.startsWith("0X")
-                    ? Long.parseUnsignedLong(clean.substring(2), 16)
-                    : Long.parseUnsignedLong(clean, 16);
-                Address addr = currentProgram.getImageBase().add(rva);
-                Function existingFn = getFunctionAt(addr);
-                if (existingFn != null && "REA_STUB".equals(existingFn.getComment())) {
-                    currentProgram.getFunctionManager().removeFunction(addr);
-                    existingFn = null;
+                if ("FORCE_OVERSIZED".equalsIgnoreCase(clean)) {
+                    forceOversized = true;
+                    continue;
                 }
-                if (existingFn == null) {
-                    AddressSet scope = new AddressSet(addr, addr.add(0x8000));
-                    DisassembleCommand dis = new DisassembleCommand(addr, scope, true);
-                    dis.enableCodeAnalysis(false);
-                    dis.applyTo(currentProgram, monitor);
-                    CreateFunctionCmd cf = new CreateFunctionCmd(addr);
-                    cf.applyTo(currentProgram, monitor);
-                }
-                Function fn = getFunctionAt(addr);
-                if (fn != null && "REA_STUB".equals(fn.getComment())) {
-                    fn.setComment(null);
-                }
-                prepareFunction(fn);
-                String body = fn != null ? String.valueOf(fn.getBody()) : "";
-                println("===REA_FN_START===" + clean.toLowerCase() + "|" + Long.toHexString(imageBaseOffset) + "|" + body);
-                if (fn != null) {
-                    DecompileResults res = ifc.decompileFunction(fn, 25, monitor);
-                    if (res != null && res.getDecompiledFunction() != null) {
-                        println(res.getDecompiledFunction().getC());
-                    } else {
-                        println("/* Decompile hatasi: " + (res != null ? res.getErrorMessage() : "bilinmiyor") + " */");
+                try {
+                    long rva = clean.startsWith("0x") || clean.startsWith("0X")
+                        ? Long.parseUnsignedLong(clean.substring(2), 16)
+                        : Long.parseUnsignedLong(clean, 16);
+                    Address addr = currentProgram.getImageBase().add(rva);
+                    Function existingFn = getFunctionAt(addr);
+                    if (existingFn != null && "REA_STUB".equals(existingFn.getComment())) {
+                        currentProgram.getFunctionManager().removeFunction(addr);
+                        existingFn = null;
                     }
-                } else {
-                    println("/* Fonksiyon siniri olusturulamadi (adres: " + addr + ") */");
+                    if (existingFn == null) {
+                        AddressSet scope = new AddressSet(addr, addr.add(0x10000));
+                        DisassembleCommand dis = new DisassembleCommand(addr, scope, true);
+                        dis.enableCodeAnalysis(false);
+                        dis.applyTo(currentProgram, monitor);
+                        CreateFunctionCmd cf = new CreateFunctionCmd(addr);
+                        cf.applyTo(currentProgram, monitor);
+                    }
+                    Function fn = getFunctionAt(addr);
+                    if (fn != null && "REA_STUB".equals(fn.getComment())) {
+                        fn.setComment(null);
+                    }
+                    if (fn == null) {
+                        println("===REA_FN_ERROR===" + clean.toLowerCase() + "|no_function|Fonksiyon siniri olusturulamadi");
+                        continue;
+                    }
+                    long fnSize = fn.getBody().getNumAddresses();
+                    if (!forceOversized && fnSize > ${OVERSIZED_FN_BYTES}) {
+                        println("===REA_FN_DEFERRED===" + clean.toLowerCase() + "|oversized_function|" + fnSize);
+                        continue;
+                    }
+                    prepareFunction(fn);
+                    String body = String.valueOf(fn.getBody());
+                    DecompileResults res = ifc.decompileFunction(fn, ${DECOMPILE_TIMEOUT_SECS}, monitor);
+                    if (res != null && res.decompileCompleted() && res.getDecompiledFunction() != null) {
+                        println("===REA_FN_START===" + clean.toLowerCase() + "|" + Long.toHexString(imageBaseOffset) + "|" + body);
+                        println(res.getDecompiledFunction().getC());
+                        println("===REA_FN_END===" + clean.toLowerCase());
+                    } else {
+                        String code = (res != null && res.isTimedOut()) ? "timeout" : "decompile_error";
+                        String msg = (res != null && res.getErrorMessage() != null)
+                            ? res.getErrorMessage().replaceAll("[\\\\r\\\\n]+", " ")
+                            : "bilinmiyor";
+                        println("===REA_FN_ERROR===" + clean.toLowerCase() + "|" + code + "|" + msg);
+                    }
+                } catch (Exception ex) {
+                    String msg = String.valueOf(ex.getMessage()).replaceAll("[\\\\r\\\\n]+", " ");
+                    println("===REA_FN_ERROR===" + clean.toLowerCase() + "|exception|" + msg);
                 }
-                println("===REA_FN_END===" + clean.toLowerCase());
             }
         } finally {
             ifc.dispose();
@@ -163,6 +205,23 @@ export function sha256File(filePath) {
   });
 }
 
+export async function quickFileFingerprint(filePath) {
+  const handle = await fs.promises.open(filePath, "r");
+  try {
+    const { size, mtimeMs } = await handle.stat();
+    const len = Math.min(size, 65536);
+    const hash = crypto.createHash("sha256").update(`${size}:${Math.trunc(mtimeMs)}:`);
+    for (const pos of [0, Math.max(0, size - len)]) {
+      const buf = Buffer.alloc(len);
+      const { bytesRead } = await handle.read(buf, 0, len, pos);
+      hash.update(buf.subarray(0, bytesRead));
+    }
+    return hash.digest("hex").slice(0, 16);
+  } finally {
+    await handle.close();
+  }
+}
+
 function normalizeRvaHex(rvaInput) {
   const s = String(rvaInput || "").trim().toLowerCase();
   const num = s.startsWith("0x") ? Number.parseInt(s.slice(2), 16) : Number(rvaInput);
@@ -173,11 +232,13 @@ function normalizeRvaHex(rvaInput) {
 }
 
 function sanitizeCIdentifier(label) {
-  return String(label || "")
-    .replaceAll("::", "__")
-    .replace(/[^A-Za-z0-9_]/g, "_")
-    .replace(/^_+/, "")
-    .slice(0, 72) || "fn_resolved";
+  return (
+    String(label || "")
+      .replaceAll("::", "__")
+      .replace(/[^A-Za-z0-9_]/g, "_")
+      .replace(/^_+/, "")
+      .slice(0, 72) || "fn_resolved"
+  );
 }
 
 export function enrichGhidraC(rawC, imageBaseHex, il2cppIndex) {
@@ -218,18 +279,19 @@ export function enrichGhidraC(rawC, imageBaseHex, il2cppIndex) {
   };
 }
 
-function parseHeadlessOutput(stdout) {
+export function parseHeadlessOutput(stdout) {
   const results = new Map();
   const lines = String(stdout || "").split(/\r?\n/);
   let cur = null;
 
   for (let line of lines) {
-    // INFO DecompileTargeted.java> prefixini temizle
     const prefixIdx = line.indexOf("DecompileTargeted.java> ");
     if (prefixIdx >= 0) {
       line = line.slice(prefixIdx + "DecompileTargeted.java> ".length);
     }
-    const startMatch = /^===REA_FN_START===([0-9a-fx]+)\|([0-9a-f]*)\|(.*)$/i.exec(line.trim());
+    const trimmed = line.replace(/\(GhidraScript\)\s*$/, "").trim();
+
+    const startMatch = /^===REA_FN_START===([0-9a-fx]+)\|([0-9a-f]*)\|(.*)$/i.exec(trimmed);
     if (startMatch) {
       cur = {
         rva: normalizeRvaHex(startMatch[1]),
@@ -239,10 +301,12 @@ function parseHeadlessOutput(stdout) {
       };
       continue;
     }
-    const endMatch = /^===REA_FN_END===([0-9a-fx]+)/i.exec(line.trim());
+
+    const endMatch = /^===REA_FN_END===([0-9a-fx]*)/i.exec(trimmed);
     if (endMatch && cur) {
       results.set(cur.rva, {
         rva: cur.rva,
+        status: "ok",
         imageBaseHex: cur.imageBaseHex,
         body: cur.body,
         rawC: cur.codeLines.join("\n").replace(/\(GhidraScript\)\s*$/, "").trim(),
@@ -250,6 +314,33 @@ function parseHeadlessOutput(stdout) {
       cur = null;
       continue;
     }
+
+    const deferredMatch = /^===REA_FN_DEFERRED===([0-9a-fx]+)\|([^|]*)\|(\d*)/i.exec(trimmed);
+    if (deferredMatch) {
+      const rva = normalizeRvaHex(deferredMatch[1]);
+      results.set(rva, {
+        rva,
+        status: "deferred",
+        reason: deferredMatch[2] || "oversized_function",
+        byteSize: Number(deferredMatch[3] || 0),
+      });
+      cur = null;
+      continue;
+    }
+
+    const errMatch = /^===REA_FN_ERROR===([0-9a-fx]+)\|([^|]*)\|(.*)$/i.exec(trimmed);
+    if (errMatch) {
+      const rva = normalizeRvaHex(errMatch[1]);
+      results.set(rva, {
+        rva,
+        status: "error",
+        errorCode: errMatch[2] || "decompile_error",
+        errorMessage: (errMatch[3] || "").trim(),
+      });
+      cur = null;
+      continue;
+    }
+
     if (cur) {
       cur.codeLines.push(line);
     }
@@ -257,15 +348,69 @@ function parseHeadlessOutput(stdout) {
   return results;
 }
 
+function createJsonCacheAdapter(decompCachePath) {
+  const load = () => {
+    try {
+      return fs.existsSync(decompCachePath)
+        ? JSON.parse(fs.readFileSync(decompCachePath, "utf8")) || {}
+        : {};
+    } catch {
+      return {};
+    }
+  };
+  const save = (obj) => {
+    const tmp = `${decompCachePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
+    fs.renameSync(tmp, decompCachePath);
+  };
+  return {
+    getDecompileCache(key) {
+      const entry = load()[key];
+      if (!entry) return { hit: false, quarantined: false, failCount: 0, code: "", meta: {} };
+      return {
+        hit: Boolean(entry.rawC && entry.v === DECOMP_CACHE_VERSION),
+        quarantined: Boolean(entry.quarantined),
+        failCount: Number(entry.failCount || 0),
+        errorCode: entry.errorCode || null,
+        code: entry.rawC || "",
+        meta: { imageBaseHex: entry.imageBaseHex || "0", body: entry.body || "" },
+      };
+    },
+    putDecompileSuccess({ cacheKey, code, meta = {} }) {
+      const obj = load();
+      obj[cacheKey] = {
+        rawC: code,
+        imageBaseHex: meta.imageBaseHex || "0",
+        body: meta.body || "",
+        v: DECOMP_CACHE_VERSION,
+        failCount: 0,
+        quarantined: false,
+      };
+      save(obj);
+    },
+    recordDecompileFailure({ cacheKey, errorCode = "error", quarantineThreshold = 2 }) {
+      const obj = load();
+      const prev = obj[cacheKey] || {};
+      const failCount = Number(prev.failCount || 0) + 1;
+      const quarantined = failCount >= quarantineThreshold;
+      obj[cacheKey] = { ...prev, v: DECOMP_CACHE_VERSION, failCount, quarantined, errorCode };
+      save(obj);
+      return { failCount, quarantined, errorCode };
+    },
+  };
+}
+
 /**
- * Yerel Ghidra headless aracını kullanarak (Windows REA'nın reddettiği ELF .so dahil)
- * hedeflenen RVA fonksiyonlarını analiz olmadan doğrudan C pseudocode'a çevirir.
+ * Yerel Ghidra headless aracını kullanarak hedeflenen RVA fonksiyonlarını
+ * hızlı pre-script + dinamik heap + Windows Job Object + karantina korumasıyla C koduna çevirir.
  */
 export async function decompileTargetedWithGhidra({
   settings,
   binaryPath,
   rvas,
   il2cppIndex = null,
+  indexStore = null,
+  forceOversized = false,
   signal = null,
   onProgress = () => {},
   timeoutMs = 150_000,
@@ -288,10 +433,11 @@ export async function decompileTargetedWithGhidra({
     throw new Error("Decompile edilecek en az bir RVA adresi gerekli.");
   }
 
-  const sha = await sha256File(binaryPath);
-  const cacheBase = path.join(WORKSPACE_DIR, "ghidra-cache", sha.slice(0, 16));
+  const fingerprint = await quickFileFingerprint(binaryPath);
+  const cacheBase = path.join(WORKSPACE_DIR, "ghidra-cache", fingerprint);
   const scriptsDir = path.join(WORKSPACE_DIR, "ghidra-cache", "_scripts");
   const scriptPath = path.join(scriptsDir, "DecompileTargeted.java");
+  const fastScriptPath = path.join(scriptsDir, "ReaFastAnalysis.java");
   const decompCachePath = path.join(cacheBase, "decomp-cache.json");
   const importedMarker = path.join(cacheBase, `.imported.v${DECOMP_CACHE_VERSION}.ok`);
 
@@ -300,57 +446,88 @@ export async function decompileTargetedWithGhidra({
   if (!fs.existsSync(scriptPath) || fs.readFileSync(scriptPath, "utf8") !== JAVA_SCRIPT_SOURCE) {
     fs.writeFileSync(scriptPath, JAVA_SCRIPT_SOURCE, "utf8");
   }
+  if (!fs.existsSync(fastScriptPath) || fs.readFileSync(fastScriptPath, "utf8") !== FAST_ANALYSIS_SCRIPT_SOURCE) {
+    fs.writeFileSync(fastScriptPath, FAST_ANALYSIS_SCRIPT_SOURCE, "utf8");
+  }
 
-  let cacheObj = {};
-  if (fs.existsSync(decompCachePath)) {
-    try {
-      cacheObj = JSON.parse(fs.readFileSync(decompCachePath, "utf8")) || {};
-    } catch {
-      cacheObj = {};
+  const store = indexStore || createJsonCacheAdapter(decompCachePath);
+  const keyOf = (rva) => `ghidra:v${DECOMP_CACHE_VERSION}:${fingerprint}:${rva}`;
+  const outMap = new Map();
+  const pending = [];
+
+  for (const rva of normalizedRvas) {
+    const hit = store.getDecompileCache(keyOf(rva));
+    if (hit?.quarantined) {
+      outMap.set(rva, {
+        rva,
+        cached: true,
+        quarantined: true,
+        body: "",
+        code: `/* ${rva} tekrarlayan zaman aşımı/hata nedeniyle karantinaya alındı */`,
+        resolvedCalls: [],
+        sourceHints: [],
+        limitations: [
+          {
+            code: "quarantined",
+            severity: "warning",
+            message: `${rva} fonksiyonu tekrarlayan hatalar nedeniyle karantinada.`,
+          },
+        ],
+      });
+    } else if (hit?.hit && hit.code) {
+      const enriched = enrichGhidraC(hit.code, hit.meta?.imageBaseHex || "0", il2cppIndex);
+      outMap.set(rva, { rva, cached: true, body: hit.meta?.body || "", ...enriched });
+    } else {
+      pending.push(rva);
     }
   }
 
-  const isFreshCache = (entry) => Boolean(entry?.rawC && entry?.v === DECOMP_CACHE_VERSION);
-  const missingRvas = normalizedRvas.filter((r) => !isFreshCache(cacheObj[r]));
-  if (missingRvas.length === 0) {
-    return normalizedRvas.map((r) => {
-      const entry = cacheObj[r];
-      const enriched = enrichGhidraC(entry.rawC, entry.imageBaseHex, il2cppIndex);
-      return { rva: r, cached: true, body: entry.body || "", ...enriched };
-    });
+  if (pending.length === 0) {
+    return normalizedRvas.map((r) => outMap.get(r));
   }
 
   await enqueueForProject(cacheBase, async () => {
-    // Tekrar kontrol (kuyruk beklerken başka çağrı doldurmuş olabilir)
-    if (fs.existsSync(decompCachePath)) {
-      try {
-        cacheObj = JSON.parse(fs.readFileSync(decompCachePath, "utf8")) || {};
-      } catch {
-        cacheObj = {};
+    const stillMissing = [];
+    for (const rva of pending) {
+      const hit = store.getDecompileCache(keyOf(rva));
+      if (hit?.quarantined) {
+        outMap.set(rva, {
+          rva,
+          cached: true,
+          quarantined: true,
+          body: "",
+          code: `/* ${rva} karantinaya alındı */`,
+          resolvedCalls: [],
+          sourceHints: [],
+          limitations: [{ code: "quarantined", severity: "warning", message: `${rva} karantinada.` }],
+        });
+      } else if (hit?.hit && hit.code) {
+        const enriched = enrichGhidraC(hit.code, hit.meta?.imageBaseHex || "0", il2cppIndex);
+        outMap.set(rva, { rva, cached: true, body: hit.meta?.body || "", ...enriched });
+      } else {
+        stillMissing.push(rva);
       }
     }
-    const stillMissing = normalizedRvas.filter((r) => !isFreshCache(cacheObj[r]));
     if (stillMissing.length === 0) return;
 
     const projName = "target_proj";
     const binName = path.basename(binaryPath);
     const hasExisting =
-      fs.existsSync(importedMarker) &&
-      fs.existsSync(path.join(cacheBase, `${projName}.gpr`));
+      fs.existsSync(importedMarker) && fs.existsSync(path.join(cacheBase, `${projName}.gpr`));
 
     if (!hasExisting) {
-      // Yarı kalmış veya eski sürümlü proje varsa temizle
-      for (const f of [`${projName}.gpr`, `${projName}.rep`, ".imported.ok"]) {
+      for (const f of [`${projName}.gpr`, `${projName}.rep`, ".imported.ok", "analysed.ok"]) {
         fs.rmSync(path.join(cacheBase, f), { recursive: true, force: true });
       }
     }
 
     onProgress(
       hasExisting
-        ? `Ghidra ile ${stillMissing.length} fonksiyon C koduna çevriliyor...`
-        : `Ghidra ilk kez ${binName} indeksliyor ve fonksiyonları çeviriyor (~35-65 sn)...`,
+        ? `Ghidra sıcak oturumla ${stillMissing.length} fonksiyon C koduna çevriliyor...`
+        : `Ghidra ilk kez ${binName} indeksliyor ve fonksiyonları çeviriyor...`,
     );
 
+    const scriptArg = `${forceOversized ? "FORCE_OVERSIZED," : ""}${stillMissing.join(",")}`;
     const args = hasExisting
       ? [
           cacheBase,
@@ -363,23 +540,27 @@ export async function decompileTargetedWithGhidra({
           scriptsDir,
           "-postScript",
           "DecompileTargeted.java",
-          stillMissing.join(","),
+          scriptArg,
         ]
       : [
           cacheBase,
           projName,
           "-import",
           binaryPath,
+          "-preScript",
+          "ReaFastAnalysis.java",
           "-noanalysis",
           "-scriptPath",
           scriptsDir,
           "-postScript",
           "DecompileTargeted.java",
-          stillMissing.join(","),
+          scriptArg,
         ];
 
+    const binarySize = fs.statSync(binaryPath).size;
+    const heapGb = computeDynamicHeapGb(binarySize);
     const env = { ...process.env };
-    if (!env.MAXMEM) env.MAXMEM = "6G";
+    if (!env.MAXMEM) env.MAXMEM = `${heapGb}G`;
     if (settings?.javaHome && fs.existsSync(settings.javaHome)) {
       env.JAVA_HOME = settings.javaHome;
       const javaBin = path.join(settings.javaHome, "bin");
@@ -397,136 +578,125 @@ export async function decompileTargetedWithGhidra({
       return `"${str}"`;
     };
 
-    const stdout = await new Promise((resolve, reject) => {
-      if (signal?.aborted) {
-        reject(new Error("İşlem kullanıcı tarafından durduruldu."));
-        return;
-      }
+    const useWinShell = process.platform === "win32";
+    const spawnCmd = useWinShell ? resolveWindowsCommandShell(env) : headlessBat;
+    const spawnArgs = useWinShell
+      ? ["/d", "/s", "/c", `"${[headlessBat, ...args].map(quoteCmdArg).join(" ")}"`]
+      : args;
 
-      const useWinShell = process.platform === "win32";
-      const spawnCmd = useWinShell ? resolveWindowsCommandShell() : headlessBat;
-      const spawnArgs = useWinShell
-        ? ["/d", "/s", "/c", `"${[headlessBat, ...args].map(quoteCmdArg).join(" ")}"`]
-        : args;
-
-      if (useWinShell) {
-        env.ComSpec = spawnCmd;
-        // cmd.exe'nin alt süreçleri (java.exe vb.) System32'yi bulabilsin.
-        if (path.isAbsolute(spawnCmd)) {
-          const shellDir = path.dirname(spawnCmd);
-          const pathParts = String(env.PATH || "").split(path.delimiter);
-          if (!pathParts.some((part) => part.toLowerCase() === shellDir.toLowerCase())) {
-            env.PATH = `${shellDir}${path.delimiter}${env.PATH || ""}`;
-          }
+    if (useWinShell) {
+      env.ComSpec = spawnCmd;
+      if (path.isAbsolute(spawnCmd)) {
+        const shellDir = path.dirname(spawnCmd);
+        const pathParts = String(env.PATH || "").split(path.delimiter);
+        if (!pathParts.some((part) => part.toLowerCase() === shellDir.toLowerCase())) {
+          env.PATH = `${shellDir}${path.delimiter}${env.PATH || ""}`;
         }
       }
+    }
 
-      const proc = spawn(spawnCmd, spawnArgs, {
-        env,
-        shell: false,
-        windowsHide: true,
-        windowsVerbatimArguments: useWinShell,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-
-      const killProcTree = () => {
-        if (process.platform === "win32" && proc.pid) {
-          try {
-            spawn("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-            return;
-          } catch {
-            // fallback below
-          }
-        }
-        try {
-          proc.kill("SIGTERM");
-        } catch {
-          // ignore
-        }
-      };
-
-      let out = "";
-      let err = "";
-      const timer = setTimeout(() => {
-        killProcTree();
-        reject(new Error(`Ghidra hedef decompile zaman aşımına uğradı (${Math.round(timeoutMs / 1000)} sn).`));
-      }, timeoutMs);
-
-      const onAbort = () => {
-        clearTimeout(timer);
-        killProcTree();
-        reject(new Error("İşlem kullanıcı tarafından durduruldu."));
-      };
-      if (signal) {
-        signal.addEventListener("abort", onAbort, { once: true });
-      }
-
-      proc.stdout.on("data", (d) => {
-        out += d.toString("utf8");
-      });
-      proc.stderr.on("data", (d) => {
-        err += d.toString("utf8");
-      });
-      proc.on("error", (spawnErr) => {
-        clearTimeout(timer);
-        if (signal) signal.removeEventListener("abort", onAbort);
-        if (spawnErr?.code === "ENOENT") {
-          reject(
-            new Error(
-              `Ghidra başlatılamadı: "${spawnCmd}" bulunamadı. Ghidra kurulumunu ve cmd.exe erişimini kontrol et.`,
-            ),
-          );
-          return;
-        }
-        reject(spawnErr);
-      });
-      proc.on("close", (code) => {
-        clearTimeout(timer);
-        if (signal) signal.removeEventListener("abort", onAbort);
-        if (code !== 0 && !out.includes("===REA_FN_START===")) {
-          reject(
-            new Error(
-              `Ghidra headless hatası (kod=${code}): ${(err || out).slice(-600)}`,
-            ),
-          );
-          return;
-        }
-        resolve(out);
-      });
+    const res = await spawnGuardedProcess(spawnCmd, spawnArgs, {
+      env,
+      timeoutMs,
+      signal,
+      memoryLimitMb: (heapGb + 2) * 1024,
+      windowsVerbatimArguments: useWinShell,
+      useJobObject: true,
     });
 
-    const parsed = parseHeadlessOutput(stdout);
-    if (
-      !hasExisting &&
-      parsed.size > 0 &&
-      fs.existsSync(path.join(cacheBase, `${projName}.gpr`))
-    ) {
-      fs.writeFileSync(importedMarker, new Date().toISOString(), "utf8");
+    if (res.aborted) throw new Error("İşlem kullanıcı tarafından durduruldu.");
+    if (res.timedOut) {
+      for (const rva of stillMissing) {
+        store.recordDecompileFailure({
+          cacheKey: keyOf(rva),
+          moduleFingerprint: fingerprint,
+          rva,
+          analyzer: "ghidra",
+          errorCode: "timeout",
+        });
+      }
+      throw new Error(`Ghidra hedef decompile zaman aşımına uğradı (${Math.round(timeoutMs / 1000)} sn).`);
+    }
+    if (res.oomSuspected) {
+      throw new Error(`Ghidra bellek tavanını aştı (${heapGb + 2} GB Job Object limiti).`);
     }
 
-    for (const [rva, item] of parsed.entries()) {
-      cacheObj[rva] = { ...item, v: DECOMP_CACHE_VERSION };
+    const parsed = parseHeadlessOutput(res.stdout);
+    if (res.code !== 0 && parsed.size === 0) {
+      throw new Error(
+        `Ghidra headless hatası (kod=${res.code}): ${(res.stderr || res.stdout).slice(-600)}`,
+      );
     }
-    fs.writeFileSync(decompCachePath, JSON.stringify(cacheObj, null, 2), "utf8");
+
+    if (!hasExisting && parsed.size > 0 && fs.existsSync(path.join(cacheBase, `${projName}.gpr`))) {
+      const stamp = new Date().toISOString();
+      fs.writeFileSync(importedMarker, stamp, "utf8");
+      fs.writeFileSync(path.join(cacheBase, "analysed.ok"), stamp, "utf8");
+    }
+
+    for (const rva of stillMissing) {
+      const item = parsed.get(rva);
+      if (item?.status === "ok" && item.rawC) {
+        store.putDecompileSuccess({
+          cacheKey: keyOf(rva),
+          moduleFingerprint: fingerprint,
+          rva,
+          analyzer: "ghidra",
+          analyzerVersion: `v${DECOMP_CACHE_VERSION}`,
+          code: item.rawC,
+          meta: { imageBaseHex: item.imageBaseHex, body: item.body },
+        });
+        const enriched = enrichGhidraC(item.rawC, item.imageBaseHex, il2cppIndex);
+        outMap.set(rva, { rva, cached: false, body: item.body || "", ...enriched });
+      } else if (item?.status === "deferred") {
+        outMap.set(rva, {
+          rva,
+          cached: false,
+          deferred: true,
+          body: "",
+          code: `/* ${rva} fonksiyonu > 64 KiB (${item.byteSize} bayt) olduğu için ertelendi */`,
+          resolvedCalls: [],
+          sourceHints: [],
+          limitations: [
+            {
+              code: "oversized_deferred",
+              severity: "info",
+              message: `Fonksiyon ${item.byteSize} bayt (> 64 KiB) olduğu için otomatik decompile ertelendi.`,
+            },
+          ],
+        });
+      } else {
+        const errorCode = item?.errorCode || "no_output";
+        const errorMessage = item?.errorMessage || "Ghidra çıktısı üretilemedi";
+        const fail = store.recordDecompileFailure({
+          cacheKey: keyOf(rva),
+          moduleFingerprint: fingerprint,
+          rva,
+          analyzer: "ghidra",
+          errorCode,
+          meta: { errorMessage },
+        });
+        outMap.set(rva, {
+          rva,
+          cached: false,
+          quarantined: Boolean(fail?.quarantined),
+          body: "",
+          code: `/* ${rva} için Ghidra hatası (${errorCode}): ${errorMessage} */`,
+          resolvedCalls: [],
+          sourceHints: [],
+          limitations: [
+            {
+              code: fail?.quarantined ? "quarantined" : errorCode,
+              severity: "warning",
+              message: fail?.quarantined
+                ? `${rva} tekrarlayan hata nedeniyle karantinaya alındı.`
+                : errorMessage,
+            },
+          ],
+        });
+      }
+    }
   });
 
-  return normalizedRvas.map((r) => {
-    const entry = cacheObj[r];
-    if (!entry) {
-      return {
-        rva: r,
-        cached: false,
-        code: `/* ${r} için Ghidra çıktısı üretilemedi */`,
-        resolvedCalls: [],
-        sourceHints: [],
-      };
-    }
-    const enriched = enrichGhidraC(entry.rawC, entry.imageBaseHex, il2cppIndex);
-    return {
-      rva: r,
-      cached: false,
-      body: entry.body || "",
-      ...enriched,
-    };
-  });
+  return normalizedRvas.map((r) => outMap.get(r));
 }

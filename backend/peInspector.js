@@ -1,366 +1,722 @@
-import { readFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
+import { createHash } from "node:crypto";
 
-const PE32 = 0x10b;
-const PE32_PLUS = 0x20b;
+const KB = 1024;
+const MB = 1024 * KB;
 const MACHINES = { 0x14c: "x86", 0x8664: "x64", 0x1c0: "arm", 0x1c4: "armnt", 0xaa64: "arm64" };
-const INTERESTING = [
-  /^https?:\/\//i,
-  /Software\\/i,
-  /^[A-Za-z]:\\|\\\\|\.(dll|exe|sys|ini)\b/i,
-  /error|fail|invalid|licen[cs]e|warning|copyright|serial|register|trial/i,
-];
+const INTERESTING = /https?:\/\/|software\\|\.(?:dll|exe|sys|ini)\b|error|fail|invalid|licen[cs]e|warning|copyright|serial|register|trial|token|config|api[_-]?key/i;
+const hex = (n) => `0x${(Number(n) >>> 0).toString(16)}`;
+const hex64 = (n) => `0x${BigInt(n).toString(16)}`;
 
-function makeReader(buf) {
-  const ok = (o, n) => Number.isInteger(o) && o >= 0 && o + n <= buf.length;
-  return {
-    ok,
-    u16: (o) => (ok(o, 2) ? buf.readUInt16LE(o) : 0),
-    u32: (o) => (ok(o, 4) ? buf.readUInt32LE(o) : 0),
-    cstr(o, max = 256) {
-      if (!ok(o, 1)) return "";
-      const lim = Math.min(buf.length, o + max);
-      let e = o;
-      while (e < lim && buf[e] !== 0) e++;
-      return buf.toString("latin1", o, e);
-    },
+async function readAt(fh, off, len) {
+  if (off < 0 || len <= 0) return Buffer.alloc(0);
+  const buf = Buffer.alloc(len);
+  let n = 0;
+  while (n < buf.length) {
+    const { bytesRead } = await fh.read(buf, n, buf.length - n, off + n);
+    if (!bytesRead) break;
+    n += bytesRead;
+  }
+  return buf.subarray(0, n);
+}
+
+function pageCache(fh, size, page, max) {
+  const pages = new Map();
+  return async (off, len) => {
+    const end = Math.min(off + len, size);
+    if (off < 0 || off >= end) return Buffer.alloc(0);
+    const parts = [];
+    for (let i = Math.floor(off / page); i * page < end; i++) {
+      let p = pages.get(i);
+      if (p) {
+        pages.delete(i);
+      } else {
+        p = await readAt(fh, i * page, Math.min(page, size - i * page));
+      }
+      pages.set(i, p);
+      if (pages.size > max) pages.delete(pages.keys().next().value);
+      parts.push(p.subarray(Math.max(0, off - i * page), end - i * page));
+    }
+    return parts.length === 1 ? parts[0] : Buffer.concat(parts);
   };
 }
 
-function shannon(buf, start, len) {
-  const end = Math.min(buf.length, start + len);
-  const n = end - start;
-  if (start < 0 || n <= 0) return 0;
-  const counts = new Array(256).fill(0);
-  for (let i = start; i < end; i++) counts[buf[i]]++;
-  let h = 0;
-  for (const c of counts) {
-    if (c) {
-      const p = c / n;
-      h -= p * Math.log2(p);
-    }
-  }
-  return Math.round(h * 100) / 100;
+async function fingerprintHandle(fh, size, mtimeMs) {
+  const len = Math.min(64 * KB, size);
+  return createHash("sha256")
+    .update(`${size}:${Math.trunc(mtimeMs)}`)
+    .update(await readAt(fh, 0, len))
+    .update(await readAt(fh, Math.max(0, size - len), len))
+    .digest("hex")
+    .slice(0, 16);
 }
 
-function extractInterestingStrings(buf, maxStrings) {
-  const out = [];
-  const seen = new Set();
-  const limit = Math.min(buf.length, 16 * 1024 * 1024);
-  let start = -1;
-  for (let i = 0; i <= limit && out.length < maxStrings; i++) {
-    const b = i < limit ? buf[i] : 0;
-    const printable = b >= 0x20 && b <= 0x7e;
-    if (printable) {
-      if (start < 0) start = i;
-    } else if (start >= 0) {
-      const len = i - start;
-      if (len >= 6 && len <= 220) {
-        const str = buf.toString("latin1", start, i).trim();
-        if (str.length >= 6 && !seen.has(str) && INTERESTING.some((re) => re.test(str))) {
-          seen.add(str);
-          out.push(str);
-        }
-      }
-      start = -1;
-    }
-  }
-  return out;
-}
-
-export async function inspectPeBinary(filePath, { maxImports = 400, maxExports = 400, maxStrings = 120 } = {}) {
-  let buf;
+export async function computeQuickFingerprint(filePath) {
+  const fh = await open(filePath, "r");
   try {
-    buf = await readFile(filePath);
+    const { size, mtimeMs } = await fh.stat();
+    return await fingerprintHandle(fh, size, mtimeMs);
+  } finally {
+    await fh.close();
+  }
+}
+
+async function parseHeaders(fh, size) {
+  let h = await readAt(fh, 0, Math.min(64 * KB, size));
+  if (h.length < 64 || h.readUInt16LE(0) !== 0x5a4d) throw new Error("not an MZ executable");
+  const pe = h.readUInt32LE(0x3c);
+  const opt = pe + 24;
+  if (pe > 16 * MB || opt > size) throw new Error("invalid PE offset");
+  if (opt + 256 > h.length) h = await readAt(fh, 0, Math.min(pe + 8 * KB, size));
+  if (pe + 4 > h.length || h.readUInt32LE(pe) !== 0x4550) throw new Error("missing PE signature");
+
+  const machine = h.readUInt16LE(pe + 4);
+  const numSections = Math.min(h.readUInt16LE(pe + 6), 96);
+  const timeDateStamp = h.readUInt32LE(pe + 8);
+  const sizeOfOpt = h.readUInt16LE(pe + 20);
+  const table = opt + sizeOfOpt;
+  const need = table + numSections * 40;
+  if (need > size) throw new Error("truncated PE headers");
+  if (need > h.length) h = await readAt(fh, 0, need);
+
+  const magic = h.readUInt16LE(opt);
+  const is64 = magic === 0x20b;
+  if (!is64 && magic !== 0x10b) {
+    throw new Error(`unsupported optional header magic 0x${magic.toString(16)}`);
+  }
+  const dirBase = opt + (is64 ? 112 : 96);
+  const dirCount = h.readUInt32LE(dirBase - 4);
+  const dataDir = (i) =>
+    i < dirCount && dirBase + i * 8 + 8 <= table
+      ? { rva: h.readUInt32LE(dirBase + i * 8), size: h.readUInt32LE(dirBase + i * 8 + 4) }
+      : { rva: 0, size: 0 };
+
+  const sections = Array.from({ length: numSections }, (_, i) => {
+    const p = table + i * 40;
+    const characteristics = h.readUInt32LE(p + 36);
+    const rawPointer = h.readUInt32LE(p + 20);
+    return {
+      name: h.toString("latin1", p, p + 8).replace(/\0[\s\S]*$/, ""),
+      virtualSize: h.readUInt32LE(p + 8),
+      virtualAddress: h.readUInt32LE(p + 12),
+      rawSize: h.readUInt32LE(p + 16),
+      rawPointer,
+      rawOffset: rawPointer,
+      characteristics,
+      executable: (characteristics & 0x20000000) !== 0,
+      entropy: 0,
+    };
+  });
+
+  return {
+    machine,
+    timeDateStamp,
+    is64,
+    sections,
+    dataDir,
+    entryPointRva: h.readUInt32LE(opt + 16),
+    sizeOfHeaders: h.readUInt32LE(opt + 60),
+    imageBase: is64 ? h.readBigUInt64LE(opt + 24) : BigInt(h.readUInt32LE(opt + 28)),
+  };
+}
+
+async function sampleEntropy(fh, sec, size) {
+  const n = Math.max(0, Math.min(sec.rawSize, size - sec.rawPointer));
+  if (n <= 0) return 0;
+  const S = 64 * KB;
+  const spans = n <= 3 * S ? [[0, n]] : [[0, S], [Math.floor((n - S) / 2), S], [n - S, S]];
+  const freq = new Uint32Array(256);
+  let total = 0;
+  for (const [off, len] of spans) {
+    const b = await readAt(fh, sec.rawPointer + off, len);
+    for (let i = 0; i < b.length; i++) freq[b[i]]++;
+    total += b.length;
+  }
+  if (!total) return 0;
+  let e = 0;
+  for (let i = 0; i < 256; i++) {
+    const c = freq[i];
+    if (c) {
+      const p = c / total;
+      e -= p * Math.log2(p);
+    }
+  }
+  return Math.round(e * 100) / 100;
+}
+
+export async function inspectPeBinary(filePath, opts = {}) {
+  const {
+    maxImports = 5000,
+    maxExports = 5000,
+    maxStrings = 120,
+    maxFunctions = 2_000_000,
+    maxExplorerProcedures = 4000,
+    extractStrings = true,
+    sampleStringBytes = 8 * MB,
+  } = opts;
+
+  let fh;
+  try {
+    fh = await open(filePath, "r");
   } catch (err) {
     return { ok: false, reason: `read failed: ${err.message}` };
   }
 
   try {
-    const r = makeReader(buf);
-    if (buf.length < 64 || buf[0] !== 0x4d || buf[1] !== 0x5a) {
-      return { ok: false, reason: "not an MZ executable" };
-    }
+    const { size, mtimeMs } = await fh.stat();
+    const {
+      machine,
+      timeDateStamp,
+      is64,
+      sections,
+      dataDir,
+      entryPointRva,
+      sizeOfHeaders,
+      imageBase,
+    } = await parseHeaders(fh, size);
 
-    const lfanew = r.u32(0x3c);
-    if (r.u32(lfanew) !== 0x00004550) return { ok: false, reason: "missing PE signature" };
+    for (const s of sections) s.entropy = await sampleEntropy(fh, s, size);
 
-    const coff = lfanew + 4;
-    const machine = r.u16(coff);
-    const numSections = Math.min(r.u16(coff + 2), 96);
-    const timeDateStamp = r.u32(coff + 4);
-    const sizeOfOpt = r.u16(coff + 16);
-
-    const opt = lfanew + 24;
-    const magic = r.u16(opt);
-    if (magic !== PE32 && magic !== PE32_PLUS) {
-      return { ok: false, reason: `unsupported optional header magic 0x${magic.toString(16)}` };
-    }
-    const is64 = magic === PE32_PLUS;
-    const entryPointRva = r.u32(opt + 16);
-    const imageBase = is64 ? r.u32(opt + 24) + r.u32(opt + 28) * 2 ** 32 : r.u32(opt + 28);
-    const ddOff = opt + (is64 ? 112 : 96);
-    const numDd = r.u32(opt + (is64 ? 108 : 92));
-    const dataDir = (i) =>
-      numDd > i
-        ? { rva: r.u32(ddOff + i * 8), size: r.u32(ddOff + i * 8 + 4) }
-        : { rva: 0, size: 0 };
-
-    const sections = [];
-    const secOff = opt + sizeOfOpt;
-    for (let i = 0; i < numSections && r.ok(secOff + i * 40, 40); i++) {
-      const o = secOff + i * 40;
-      const rawOffset = r.u32(o + 20);
-      const rawSize = r.u32(o + 16);
-      sections.push({
-        name: buf.toString("latin1", o, o + 8).replace(/\0[\s\S]*$/, ""),
-        virtualSize: r.u32(o + 8),
-        virtualAddress: r.u32(o + 12),
-        rawSize,
-        rawOffset,
-        characteristics: r.u32(o + 36),
-        entropy: shannon(buf, rawOffset, rawSize),
-      });
-    }
-    const packedLikely = sections.some((s) => s.entropy >= 7.2 && s.rawSize >= 16384);
-
+    const limits = new Set();
+    const secOf = (rva) =>
+      sections.find(
+        (s) => rva >= s.virtualAddress && rva < s.virtualAddress + Math.max(s.virtualSize, s.rawSize),
+      );
     const rvaToOffset = (rva) => {
-      for (const s of sections) {
-        const span = Math.max(s.virtualSize, s.rawSize);
-        if (rva >= s.virtualAddress && rva < s.virtualAddress + span) {
-          const off = s.rawOffset + (rva - s.virtualAddress);
-          return r.ok(off, 1) ? off : -1;
-        }
-      }
-      return -1;
+      const s = secOf(rva);
+      if (!s) return rva >= 0 && rva < Math.min(sizeOfHeaders, size) ? rva : -1;
+      const d = rva - s.virtualAddress;
+      const off = s.rawPointer + d;
+      return d < s.rawSize && off < size ? off : -1;
+    };
+    const readRva = (rva, len) => {
+      const off = rvaToOffset(rva);
+      const s = secOf(rva);
+      if (off < 0) return Buffer.alloc(0);
+      const bound = s ? s.rawPointer + s.rawSize - off : len;
+      return readAt(fh, off, Math.min(len, size - off, Math.max(0, bound)));
     };
 
-    const imports = [];
-    const importedDlls = new Set();
-    const impDir = dataDir(1);
-    if (impDir.rva && impDir.size) {
-      const thunkSize = is64 ? 8 : 4;
-      for (let d = rvaToOffset(impDir.rva); d >= 0 && r.ok(d, 20) && imports.length < maxImports; d += 20) {
-        const oft = r.u32(d);
-        const nameRva = r.u32(d + 12);
-        const ft = r.u32(d + 16);
-        if (!oft && !nameRva && !ft) break;
-        const dll = r.cstr(rvaToOffset(nameRva));
-        if (!dll) continue;
-        importedDlls.add(dll);
-        for (let t = rvaToOffset(oft || ft); t >= 0 && r.ok(t, thunkSize) && imports.length < maxImports; t += thunkSize) {
-          const lo = r.u32(t);
-          const hi = is64 ? r.u32(t + 4) : 0;
-          if (!lo && !hi) break;
-          const byOrdinal = is64 ? (hi & 0x80000000) !== 0 : (lo & 0x80000000) !== 0;
-          let fn;
-          if (byOrdinal) {
-            fn = `#${lo & 0xffff}`;
-          } else {
-            const h = rvaToOffset(lo);
-            fn = h >= 0 ? r.cstr(h + 2) : "";
-          }
-          if (fn) imports.push({ dll, name: fn });
-        }
-      }
-    }
+    const names = pageCache(fh, size, 64 * KB, 32);
+    const xdata = pageCache(fh, size, 4 * MB, 4);
+    const cstr = async (rva) => {
+      const off = rvaToOffset(rva);
+      if (off < 0) return "";
+      const b = await names(off, 512);
+      const end = b.indexOf(0);
+      return b.toString("latin1", 0, end < 0 ? b.length : end);
+    };
 
+    // Exports (dataDir 0)
     const exports = [];
     const expDir = dataDir(0);
-    if (expDir.rva && expDir.size) {
-      const e = rvaToOffset(expDir.rva);
-      if (e >= 0 && r.ok(e, 40)) {
-        const base = r.u32(e + 16);
-        const numNames = Math.min(r.u32(e + 24), maxExports);
-        const funcsOff = rvaToOffset(r.u32(e + 28));
-        const namesOff = rvaToOffset(r.u32(e + 32));
-        const ordsOff = rvaToOffset(r.u32(e + 36));
-        if (funcsOff >= 0 && namesOff >= 0 && ordsOff >= 0) {
-          for (let i = 0; i < numNames; i++) {
-            const nameRva = r.u32(namesOff + i * 4);
-            const ordIdx = r.u16(ordsOff + i * 2);
-            const fnRva = r.u32(funcsOff + ordIdx * 4);
-            const name = r.cstr(rvaToOffset(nameRva));
-            if (name) exports.push({ name, ordinal: base + ordIdx, rva: `0x${fnRva.toString(16)}` });
+    const ed = expDir.rva ? await readRva(expDir.rva, 40) : Buffer.alloc(0);
+    if (ed.length === 40) {
+      const base = ed.readUInt32LE(16);
+      const nf = ed.readUInt32LE(20);
+      const nn = ed.readUInt32LE(24);
+      const funcs = await readRva(ed.readUInt32LE(28), Math.min(nf, 65536) * 4);
+      const nameRvas = await readRva(ed.readUInt32LE(32), Math.min(nn, 65536) * 4);
+      const ords = await readRva(ed.readUInt32LE(36), Math.min(nn, 65536) * 2);
+      const byIndex = new Map();
+      const pairCount = Math.min(nameRvas.length >> 2, ords.length >> 1);
+      for (let i = 0; i < pairCount; i++) {
+        const idx = ords.readUInt16LE(i * 2);
+        if (!byIndex.has(idx)) byIndex.set(idx, []);
+        byIndex.get(idx).push(nameRvas.readUInt32LE(i * 4));
+      }
+      if (nf > 65536 || nn > 65536) limits.add("exports_capped");
+      scanExports: for (let i = 0; i < funcs.length >> 2; i++) {
+        const rva = funcs.readUInt32LE(i * 4);
+        if (!rva) continue;
+        const forwarder =
+          rva >= expDir.rva && rva < expDir.rva + expDir.size ? await cstr(rva) : null;
+        for (const nameRva of byIndex.get(i) ?? [0]) {
+          if (exports.length >= maxExports) {
+            limits.add("exports_capped");
+            break scanExports;
+          }
+          const name = (nameRva && (await cstr(nameRva))) || `#${base + i}`;
+          exports.push({ name, ordinal: base + i, rva: hex(rva), rvaNum: rva, forwarder });
+        }
+      }
+    }
+
+    // Imports (dataDir 1) & Delay-Load Imports (dataDir 13)
+    const importedDlls = [];
+    const dllSeen = new Set();
+    const imports = [];
+    const delayImports = [];
+    const tableCache = pageCache(fh, size, 64 * KB, 32);
+
+    async function readImports(dir, delayed) {
+      if (!dir?.rva) return;
+      const out = delayed ? delayImports : imports;
+      const step = delayed ? 32 : 20;
+      const width = is64 ? 8 : 4;
+      const full = () => imports.length + delayImports.length >= maxImports;
+
+      for (let d = 0; d < 4096; d++) {
+        const descOff = rvaToOffset(dir.rva + d * step);
+        if (descOff < 0) break;
+        const desc = await tableCache(descOff, step);
+        if (desc.length < step) break;
+        let allZero = true;
+        for (let k = 0; k < step; k++) {
+          if (desc[k] !== 0) {
+            allZero = false;
+            break;
+          }
+        }
+        if (allZero) break;
+
+        const isVa = delayed && !is64 && (desc.readUInt32LE(0) & 1) === 0;
+        const fix = (v) => (v && isVa ? v - Number(imageBase) : v);
+        const nameRva = fix(desc.readUInt32LE(delayed ? 4 : 12));
+        const iat = fix(desc.readUInt32LE(delayed ? 12 : 16));
+        const thunks = fix(desc.readUInt32LE(delayed ? 16 : 0)) || iat;
+        const dll = nameRva > 0 ? await cstr(nameRva) : "";
+        if (!dll) continue;
+        if (!dllSeen.has(dll)) {
+          dllSeen.add(dll);
+          importedDlls.push(dll);
+        }
+        const thunkBaseOff = thunks > 0 ? rvaToOffset(thunks) : -1;
+        if (thunkBaseOff < 0) continue;
+
+        for (let i = 0; i < 65536; i++) {
+          const t = await tableCache(thunkBaseOff + i * width, width);
+          if (t.length < width) break;
+          const v = is64 ? t.readBigUInt64LE(0) : BigInt(t.readUInt32LE(0));
+          if (v === 0n) break;
+          if (full()) {
+            limits.add("imports_capped");
+            return;
+          }
+          const byOrdinal = (v & (1n << BigInt(width * 8 - 1))) !== 0n;
+          const ordinal = byOrdinal ? Number(v & 0xffffn) : null;
+          const name = byOrdinal ? `#${ordinal}` : await cstr(fix(Number(v & 0xffffffffn)) + 2);
+          if (name) {
+            out.push({ dll, name, ordinal, delayed, iatRva: hex(iat + i * width) });
           }
         }
       }
     }
 
-    const strings = extractInterestingStrings(buf, maxStrings);
-    const explorerProcedures = [
-      ...exports.map((ex) => ({ name: ex.name, address: ex.rva, external: false })),
-      ...imports.map((im) => ({
-        name: `${im.dll}::${im.name}`,
-        address: `EXTERNAL:${im.dll}!${im.name}`,
-        external: true,
-      })),
-    ];
+    await readImports(dataDir(1), false);
+    await readImports(dataDir(13), true);
+    const clrDir = dataDir(14);
+    const isClr = clrDir.rva > 0 && clrDir.size > 0;
+
+    // .pdata Exception Directory (dataDir 3) + UNW_FLAG_CHAININFO filter
+    const exportNames = new Map();
+    for (const e of exports) {
+      if (!e.forwarder && e.name) exportNames.set(e.rvaNum, e.name);
+    }
+
+    const functions = [];
+    let rawCount = 0;
+    let chainedFiltered = 0;
+    let functionCount = 0;
+    let coveredBytes = 0;
+    let hasEntry = false;
+
+    const makeFn = (begin, end, source = "pdata") => {
+      const exported = exportNames.get(begin);
+      const rvaHex = hex(begin);
+      return {
+        rva: begin,
+        rvaHex,
+        endRva: end,
+        size: Math.max(0, end - begin),
+        name: exported ?? (source === "entry" ? "entry_point" : `sub_${begin.toString(16)}`),
+        nameSource: exported ? "export" : source,
+      };
+    };
+
+    const seenFnRvas = new Set();
+    const addFn = (begin, end) => {
+      functionCount++;
+      seenFnRvas.add(begin);
+      if (begin === entryPointRva) hasEntry = true;
+      if (functions.length < maxFunctions) functions.push(makeFn(begin, end));
+    };
+
+    const pdataDir = dataDir(3);
+    const pdata =
+      pdataDir.rva && (machine === 0x8664 || machine === 0xaa64)
+        ? await readRva(pdataDir.rva, Math.min(pdataDir.size, 32 * MB))
+        : null;
+
+    if (pdata && machine === 0x8664) {
+      const n = Math.floor(pdata.length / 12);
+      const offsets = new Float64Array(n).fill(-1);
+      let lastSec = null;
+      let minOff = Infinity;
+      let maxOff = -1;
+      for (let i = 0; i < n; i++) {
+        const uRva = pdata.readUInt32LE(i * 12 + 8);
+        if (!uRva || (uRva & 1) !== 0) continue;
+        if (
+          !lastSec ||
+          uRva < lastSec.virtualAddress ||
+          uRva >= lastSec.virtualAddress + lastSec.rawSize
+        ) {
+          lastSec =
+            sections.find((s) => uRva >= s.virtualAddress && uRva < s.virtualAddress + s.rawSize) ||
+            null;
+          if (!lastSec) continue;
+        }
+        const off = uRva - lastSec.virtualAddress + lastSec.rawPointer;
+        offsets[i] = off;
+        if (off < minOff) minOff = off;
+        if (off > maxOff) maxOff = off;
+      }
+
+      const unwindSpan = maxOff >= minOff ? Math.min(maxOff - minOff + 1, 64 * MB) : 0;
+      const unwindBuf = unwindSpan > 0 ? await readAt(fh, minOff, unwindSpan) : Buffer.alloc(0);
+
+      for (let i = 0; i < n; i++) {
+        const base = i * 12;
+        const begin = pdata.readUInt32LE(base);
+        const end = pdata.readUInt32LE(base + 4);
+        if (end <= begin) continue;
+        rawCount++;
+        coveredBytes += end - begin;
+
+        // Low bit of UnwindInfoAddress marks an indirect/chained entry.
+        if ((pdata[base + 8] & 1) !== 0) {
+          chainedFiltered++;
+          continue;
+        }
+        const off = offsets[i];
+        let byte0;
+        if (off >= minOff && off - minOff < unwindBuf.length) {
+          byte0 = unwindBuf[off - minOff];
+        } else if (off >= 0) {
+          const fallback = await xdata(off, 1);
+          byte0 = fallback[0];
+        }
+        if (byte0 !== undefined && ((byte0 >>> 3) & 0x4) !== 0) {
+          chainedFiltered++;
+        } else {
+          addFn(begin, end);
+        }
+      }
+    } else if (pdata && machine === 0xaa64) {
+      for (let p = 0; p + 8 <= pdata.length; p += 8) {
+        const begin = pdata.readUInt32LE(p);
+        const data = pdata.readUInt32LE(p + 4);
+        if (!begin) continue;
+        const len = (data & 3) !== 0 ? ((data >>> 2) & 0x7ff) * 4 : 4;
+        rawCount++;
+        coveredBytes += len;
+        addFn(begin, begin + len);
+      }
+    }
+
+    for (const e of exports) {
+      if (!e.forwarder && e.rvaNum > 0 && !seenFnRvas.has(e.rvaNum)) {
+        addFn(e.rvaNum, e.rvaNum);
+      }
+    }
+
+    if (entryPointRva && !hasEntry) {
+      functionCount++;
+      functions.unshift(makeFn(entryPointRva, entryPointRva, "entry"));
+      if (functions.length > maxFunctions) functions.pop();
+    }
+
+    const codeBytes = sections.reduce((sum, s) => sum + (s.executable ? s.virtualSize : 0), 0);
+    const coverageRatio = codeBytes > 0 ? Math.min(1, Math.round((coveredBytes / codeBytes) * 1000) / 1000) : 0;
+    const pdataStats = { rawCount, chainedFiltered, functionCount, coverageRatio };
+    const packedLikely = sections.some((s) => s.entropy >= 7.2 && s.rawSize >= 16384);
+
+    // Sampled interesting strings from .rdata/.data (never reads whole binary)
+    const strings = [];
+    if (extractStrings !== false && maxStrings > 0) {
+      const seenStr = new Set();
+      let budget = sampleStringBytes;
+      const targetSecs = sections.filter(
+        (x) => /^\.?(?:rdata|data|rodata)$/i.test(x.name) && x.rawSize > 0,
+      );
+      const scanSecs = targetSecs.length ? targetSecs : sections.filter((x) => !x.executable && x.rawSize > 0);
+      for (const s of scanSecs) {
+        if (budget <= 0 || strings.length >= maxStrings) break;
+        const total = Math.min(s.rawSize, budget);
+        let carry = "";
+        for (let done = 0; done < total && strings.length < maxStrings; ) {
+          const buf = await readAt(fh, s.rawPointer + done, Math.min(2 * MB, total - done));
+          if (!buf.length) break;
+          done += buf.length;
+          budget -= buf.length;
+          const text = carry + buf.toString("latin1");
+          carry = "";
+          for (const m of text.matchAll(/[\x20-\x7e]{6,220}/g)) {
+            if (done < total && m.index + m[0].length === text.length) {
+              carry = m[0].slice(-256);
+              break;
+            }
+            const clean = m[0].trim();
+            if (clean.length >= 6 && !seenStr.has(clean) && INTERESTING.test(clean)) {
+              seenStr.add(clean);
+              strings.push(clean);
+              if (strings.length >= maxStrings) {
+                limits.add("strings_capped");
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const limitations = [];
+    const note = (when, code, severity, message) => {
+      if (when) limitations.push({ code, severity, message });
+    };
+    note(
+      packedLikely,
+      "packed_high_entropy",
+      "warning",
+      "Yüksek entropili PE bölümü tespit edildi: dosya paketli veya şifreli olabilir.",
+    );
+    note(
+      (packedLikely && (functionCount < 20 || imports.length < 15)) ||
+        (machine === 0x8664 && rawCount > 0 && coverageRatio < 0.2),
+      "packed_low_coverage",
+      "warning",
+      "Statik kapsam yetersiz: dosya paketli/korumalı olabilir veya .pdata kapsamı düşük.",
+    );
+    note(
+      machine === 0x8664 && rawCount > 0,
+      "no_pdata_leaf_gap",
+      "info",
+      "x64 leaf fonksiyonları .pdata tablosunda yer almayabilir.",
+    );
+    for (const kind of ["imports", "exports", "strings"]) {
+      note(
+        limits.has(`${kind}_capped`),
+        `${kind}_capped`,
+        "info",
+        `${kind} listesi üst sınır nedeniyle kesildi.`,
+      );
+    }
+
+    const explorerProcedures = [];
+    const seenAddr = new Set();
+    const addProc = (p) => {
+      if (explorerProcedures.length >= maxExplorerProcedures || seenAddr.has(p.address)) return;
+      seenAddr.add(p.address);
+      explorerProcedures.push(p);
+    };
+    for (const e of exports) {
+      if (!e.forwarder) addProc({ name: e.name || `#${e.ordinal}`, address: e.rva, external: false });
+    }
+    for (const f of functions) {
+      addProc({ name: f.name, address: f.rvaHex, size: f.size, external: false });
+    }
+    for (const { dll, name } of [...imports, ...delayImports]) {
+      addProc({ name: `${dll}::${name}`, address: `EXTERNAL:${dll}!${name}`, external: true });
+    }
+
+    const quickFingerprint = await fingerprintHandle(fh, size, mtimeMs);
+    const arch = MACHINES[machine] || `0x${machine.toString(16)}`;
 
     return {
       ok: true,
-      arch: MACHINES[machine] || `0x${machine.toString(16)}`,
+      arch,
+      machine,
       is64,
-      imageBase,
+      imageBase: Number(imageBase),
+      imageBaseHex: hex64(imageBase),
       timeDateStamp,
-      entryPointRva: `0x${entryPointRva.toString(16)}`,
+      entryPointRva: hex(entryPointRva),
+      entryPointRvaNum: entryPointRva,
+      fileSize: size,
+      size,
+      mtimeMs,
+      quickFingerprint,
+      fingerprint: quickFingerprint,
+      isClr,
       sections,
       packedLikely,
-      importedDlls: [...importedDlls],
+      importedDlls,
       imports,
+      delayImports,
       exports,
+      functions,
+      pdataStats,
       strings,
       explorerProcedures,
+      limitations,
     };
   } catch (err) {
     return { ok: false, reason: err?.message || String(err) };
+  } finally {
+    await fh.close();
   }
 }
 
 /**
- * Diskteki herhangi bir PE/native binary içinde hem ASCII hem UTF-16LE (Windows Unicode)
- * metin araması yapar. Stripped Windows C++/MFC uygulamalarında ~20-50 ms'de gerçek sonuç döner.
+ * Diskteki herhangi bir PE/native binary içinde RAM'e tamamını yüklemeden
+ * 2 MiB chunk'larla streaming ASCII + UTF-16LE metin araması yapar.
  */
 export async function searchBinaryStrings(
   filePath,
   pattern = "",
-  { limit = 60, maxBytes = 32 * 1024 * 1024, peInfo = null, procedures = [] } = {},
+  { limit = 60, maxBytes = 64 * MB, peInfo = null } = {},
 ) {
-  let buf;
+  let handle;
   try {
-    buf = await readFile(filePath);
+    handle = await open(filePath, "r");
   } catch (err) {
-    return { ok: false, matches: [], error: err?.message || String(err) };
+    return { ok: false, matches: [], error: err?.message || String(err), limitations: [] };
   }
-  const rawNeedle = String(pattern || "").trim().toLowerCase();
-  const scanLen = Math.min(buf.length, maxBytes);
 
-  const offsetToVa = (off) => {
-    if (!peInfo?.ok || !Array.isArray(peInfo.sections)) return null;
-    for (const s of peInfo.sections) {
-      if (off >= s.rawOffset && off < s.rawOffset + s.rawSize) {
-        return peInfo.imageBase + s.virtualAddress + (off - s.rawOffset);
-      }
-    }
-    return null;
-  };
-
-  const codeSections = peInfo?.ok
-    ? peInfo.sections.filter((s) => (s.characteristics & 0x20000000) !== 0 || s.name === ".text")
-    : [];
-
-  const sortedFns = Array.isArray(procedures)
-    ? procedures
-        .filter((p) => p && typeof p === "object" && !p.external && p.address)
-        .map((p) => ({
-          name: p.name,
-          address: p.address,
-          start: Number.parseInt(String(p.address).replace(/^0x/i, ""), 16),
-          size: Number(p.size || 0),
-        }))
-        .filter((p) => Number.isFinite(p.start))
-    : [];
-
-  const findContainingFn = (codeVa) => {
-    for (const fn of sortedFns) {
-      if (fn.size > 0 && codeVa >= fn.start && codeVa < fn.start + fn.size) {
-        return `${fn.name} (${fn.address})`;
-      }
-    }
-    return null;
-  };
-
-  const findXrefsForVa = (strVa) => {
-    if (!strVa || !peInfo?.ok || peInfo.is64 || codeSections.length === 0) return [];
-    const needle4 = Buffer.alloc(4);
-    try {
-      needle4.writeUInt32LE(strVa >>> 0, 0);
-    } catch {
-      return [];
-    }
-    const refs = [];
-    for (const sec of codeSections) {
-      let pos = sec.rawOffset;
-      const end = Math.min(buf.length, sec.rawOffset + sec.rawSize);
-      while (pos < end && refs.length < 3) {
-        const hit = buf.indexOf(needle4, pos);
-        if (hit < 0 || hit >= end) break;
-        const codeVa = peInfo.imageBase + sec.virtualAddress + (hit - sec.rawOffset);
-        const fn = findContainingFn(codeVa);
-        refs.push(fn ? `${fn} @ 0x${codeVa.toString(16)}` : `0x${codeVa.toString(16)}`);
-        pos = hit + 4;
-      }
-      if (refs.length >= 3) break;
-    }
-    return refs;
-  };
-
-  const runScan = (needles) => {
-    const matches = [];
-    const seen = new Set();
-
-    const pushMatch = (str, offset, encoding) => {
-      const clean = str.trim();
-      if (clean.length < 4) return;
-      const lower = clean.toLowerCase();
-      if (needles.length > 0 && !needles.some((n) => lower.includes(n))) return;
-      if (seen.has(lower)) return;
-      seen.add(lower);
-      const va = offsetToVa(offset);
-      const xrefs = va && matches.length < 20 ? findXrefsForVa(va) : [];
-      matches.push({
-        value: clean.slice(0, 220),
-        offset: `0x${offset.toString(16)}`,
-        ...(va ? { va: `0x${va.toString(16)}` } : {}),
-        ...(xrefs.length ? { code_xrefs: xrefs } : {}),
-        encoding,
-      });
-    };
-
-    // 1) ASCII taraması
-    let start = -1;
-    for (let i = 0; i <= scanLen && matches.length < limit; i++) {
-      const b = i < scanLen ? buf[i] : 0;
-      if (b >= 0x20 && b <= 0x7e) {
-        if (start < 0) start = i;
-      } else if (start >= 0) {
-        const len = i - start;
-        if (len >= 4 && len <= 300) {
-          pushMatch(buf.toString("latin1", start, i), start, "ascii");
-        }
-        start = -1;
-      }
-    }
-
-    // 2) UTF-16LE (Windows Unicode) taraması
-    let uStart = -1;
-    for (let i = 0; i + 1 < scanLen && matches.length < limit; i += 2) {
-      const lo = buf[i];
-      const hi = buf[i + 1];
-      if (hi === 0 && lo >= 0x20 && lo <= 0x7e) {
-        if (uStart < 0) uStart = i;
-      } else if (uStart >= 0) {
-        const byteLen = i - uStart;
-        if (byteLen >= 8 && byteLen <= 600) {
-          pushMatch(buf.toString("utf16le", uStart, i), uStart, "utf16le");
-        }
-        uStart = -1;
-      }
-    }
-    return matches;
-  };
-
-  let matches = runScan(rawNeedle ? [rawNeedle] : []);
-  // Çok kelimeli sorgularda ("queue resume pause batch" gibi) tam ifade 0 dönerse kelimelere bölüp OR ile ara.
-  if (matches.length === 0 && rawNeedle.includes(" ")) {
+  try {
+    const { size } = await handle.stat();
+    const scanLen = Math.min(size, maxBytes);
+    const rawNeedle = String(pattern || "").trim().toLowerCase();
     const tokens = rawNeedle
       .split(/\s+/)
       .map((t) => t.replace(/[^a-z0-9_.-]/gi, ""))
       .filter((t) => t.length >= 3)
       .slice(0, 6);
-    if (tokens.length > 1) {
-      matches = runScan(tokens);
-    }
-  }
+    const useTokenFallback = rawNeedle.includes(" ") && tokens.length > 1;
 
-  return { ok: true, matches, total: matches.length, scannedBytes: scanLen };
+    const exact = [];
+    const fallback = [];
+    const seenExact = new Set();
+    const seenFallback = new Set();
+
+    const offsetToVa = (off) => {
+      if (!peInfo?.ok || !Array.isArray(peInfo.sections)) return null;
+      for (const s of peInfo.sections) {
+        const rawStart = s.rawOffset ?? s.rawPointer ?? 0;
+        if (off >= rawStart && off < rawStart + s.rawSize) {
+          return (peInfo.imageBase || 0) + s.virtualAddress + (off - rawStart);
+        }
+      }
+      return null;
+    };
+
+    const record = (str, offset, encoding) => {
+      const clean = str.trim();
+      if (clean.length < 4) return;
+      const lower = clean.toLowerCase();
+      const matchExact = !rawNeedle || lower.includes(rawNeedle);
+      if (matchExact && exact.length < limit && !seenExact.has(lower)) {
+        seenExact.add(lower);
+        const va = offsetToVa(offset);
+        exact.push({
+          value: clean.slice(0, 220),
+          offset: `0x${offset.toString(16)}`,
+          ...(va ? { va: `0x${va.toString(16)}` } : {}),
+          encoding,
+        });
+      } else if (
+        useTokenFallback &&
+        exact.length === 0 &&
+        fallback.length < limit &&
+        !seenFallback.has(lower) &&
+        tokens.some((t) => lower.includes(t))
+      ) {
+        seenFallback.add(lower);
+        const va = offsetToVa(offset);
+        fallback.push({
+          value: clean.slice(0, 220),
+          offset: `0x${offset.toString(16)}`,
+          ...(va ? { va: `0x${va.toString(16)}` } : {}),
+          encoding,
+        });
+      }
+    };
+
+    const chunkSize = 2 * MB;
+    const overlap = 512;
+    const scanRanges = [];
+    if (peInfo?.ok && Array.isArray(peInfo.sections) && peInfo.sections.length > 0) {
+      const sortedSecs = [...peInfo.sections]
+        .filter((s) => (s.rawSize ?? 0) > 0)
+        .sort((a, b) => Number(Boolean(a.executable)) - Number(Boolean(b.executable)));
+      let remaining = scanLen;
+      for (const s of sortedSecs) {
+        if (remaining <= 0) break;
+        const startOff = s.rawOffset ?? s.rawPointer ?? 0;
+        const len = Math.min(s.rawSize, Math.max(0, size - startOff), remaining);
+        if (len > 0) {
+          scanRanges.push([startOff, startOff + len]);
+          remaining -= len;
+        }
+      }
+    }
+    if (scanRanges.length === 0) {
+      scanRanges.push([0, scanLen]);
+    }
+
+    let scannedBytes = 0;
+    for (const [rangeStart, rangeEnd] of scanRanges) {
+      for (let pos = rangeStart; pos < rangeEnd && exact.length < limit; pos += chunkSize) {
+        const readLen = Math.min(chunkSize + overlap, rangeEnd - pos);
+        const buf = await readAt(handle, pos, readLen);
+        if (!buf.length) break;
+        scannedBytes += Math.min(buf.length, chunkSize);
+
+        // ASCII scan
+        let start = -1;
+        for (let i = 0; i <= buf.length && exact.length < limit; i++) {
+          const b = i < buf.length ? buf[i] : 0;
+          if (b >= 0x20 && b <= 0x7e) {
+            if (start < 0) start = i;
+          } else if (start >= 0) {
+            const len = i - start;
+            if (len >= 4 && len <= 300) {
+              record(buf.toString("latin1", start, i), pos + start, "ascii");
+            }
+            start = -1;
+          }
+        }
+
+        // UTF-16LE scan
+        let uStart = -1;
+        for (let i = 0; i + 1 < buf.length && exact.length < limit; i += 2) {
+          const lo = buf[i];
+          const hi = buf[i + 1];
+          if (hi === 0 && lo >= 0x20 && lo <= 0x7e) {
+            if (uStart < 0) uStart = i;
+          } else if (uStart >= 0) {
+            const byteLen = i - uStart;
+            if (byteLen >= 8 && byteLen <= 600) {
+              record(buf.toString("utf16le", uStart, i), pos + uStart, "utf16le");
+            }
+            uStart = -1;
+          }
+        }
+      }
+      if (exact.length >= limit) break;
+    }
+
+    const matches = exact.length > 0 ? exact : fallback;
+    const limitations = [];
+    if (scanLen < size) {
+      limitations.push({
+        code: "strings_scan_capped",
+        severity: "info",
+        message: `Metin taraması ilk ${Math.round(scanLen / MB)} MB ile sınırlandırıldı (toplam ${Math.round(size / MB)} MB).`,
+      });
+    }
+    return {
+      ok: true,
+      matches,
+      total: matches.length,
+      scannedBytes,
+      fileSize: size,
+      limitations,
+    };
+  } catch (err) {
+    return { ok: false, matches: [], error: err?.message || String(err), limitations: [] };
+  } finally {
+    await handle.close();
+  }
 }

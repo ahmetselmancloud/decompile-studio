@@ -16,6 +16,7 @@ import { buildRebuildSpecPrompt, runRebuildWithCli, writeSpecFile } from "../bac
 import { PlanStore, buildDefaultPlan, buildPlanPrompt, parsePlanJson } from "../backend/investigationPlan.js";
 import { ReaClientManager } from "../backend/reaClient.js";
 import { listRunningPcApps, TargetSession, unwrapReaData } from "../backend/targetResolver.js";
+import { BinaryIndexStore } from "../backend/binaryIndexStore.js";
 import { callees, normalizeXrefs, referencedStrings } from "../backend/xrefAnalysis.js";
 import { extractConstants } from "../backend/constExtractor.js";
 import { configNumbersToEvidence, extractConfigNumbers } from "../backend/configExtractor.js";
@@ -77,10 +78,16 @@ const reaClient = new ReaClientManager(
   (status) => emitToUi("rea:status", status),
 );
 
-const targetSession = new TargetSession(reaClient, (msg) => {
-  emitToUi("target:progress", msg);
-  emitToUi("log:line", `[HEDEF] ${msg}`);
-});
+const binaryIndexStore = new BinaryIndexStore();
+
+const targetSession = new TargetSession(
+  reaClient,
+  (msg) => {
+    emitToUi("target:progress", msg);
+    emitToUi("log:line", `[HEDEF] ${msg}`);
+  },
+  { binaryIndexStore },
+);
 
 const codeStore = new CodeEvidenceStore();
 const studioSession = new StudioSession({ codeStore });
@@ -291,6 +298,25 @@ function summarizeTargetForUi(target) {
       totalItems: names.length,
     };
   }
+  if (target.indexModuleId && !target.explorerItems) {
+    const firstPage = targetSession.queryExplorerItems({ offset: 0, limit: 150 });
+    return {
+      kind: "native",
+      displayName: target.displayName,
+      path: target.path,
+      runtimeHint: target.runtimeHint,
+      ghidraStatus: target.ghidraStatus || null,
+      warnings: target.warnings || [],
+      limitations: target.limitations || firstPage.limitations || [],
+      coverage: firstPage.coverage || target.coverage || null,
+      paginated: true,
+      indexModuleId: target.indexModuleId,
+      procedureCount: firstPage.total,
+      items: firstPage.labels || firstPage.items.map((it) => it.displayLabel),
+      rawProcedures: (target.procedures || []).slice(0, 200),
+      totalItems: firstPage.total,
+    };
+  }
   const formattedProcs = (target.procedures || []).map((p) => {
     if (typeof p === "string") return p;
     const name = p.value || p.name || p.procedure?.name || "(anonim)";
@@ -310,9 +336,11 @@ function summarizeTargetForUi(target) {
     runtimeHint: target.runtimeHint,
     ghidraStatus: target.ghidraStatus || null,
     warnings: target.warnings || [],
+    limitations: target.limitations || [],
+    coverage: target.coverage || null,
     procedureCount: target.overview?.procedure_count ?? null,
     items,
-    rawProcedures: target.procedures || [],
+    rawProcedures: (target.procedures || []).slice(0, 500),
     totalItems: items.length,
   };
 }
@@ -628,6 +656,10 @@ ipcMain.handle("target:open-local", async (_ev, targetPath) => {
 ipcMain.handle("target:run-ghidra", async () => {
   const target = await targetSession.runDeepGhidraAnalysis(currentSettings);
   return summarizeTargetForUi(target);
+});
+
+ipcMain.handle("target:query-items", async (_ev, payload = {}) => {
+  return targetSession.queryExplorerItems(payload || {});
 });
 
 ipcMain.handle("app:set-analysis-mode", async (_ev, mode) => {

@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("reaStudio", {
   listRunningApps: () => ipcRenderer.invoke("target:list-running-apps"),
   openLocalTarget: (targetPath) => ipcRenderer.invoke("target:open-local", targetPath),
   runDeepGhidra: () => ipcRenderer.invoke("target:run-ghidra"),
+  queryTargetItems: (payload) => ipcRenderer.invoke("target:query-items", payload),
 
   // Rebuild (Study -> Spec -> Build)
   generateRebuildSpec: (payload) => ipcRenderer.invoke("rebuild:generate-spec", payload),

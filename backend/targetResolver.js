@@ -5,7 +5,13 @@ import { promisify } from "node:util";
 import { PULLS_DIR, WORKSPACE_DIR } from "../config/defaults.js";
 import { listAsarEntries, listDirectorySourceFiles } from "./codeExtractor.js";
 import { Il2CppIndex } from "./il2cppParser.js";
+import { BinaryIndexStore } from "./binaryIndexStore.js";
 import { inspectPeBinary } from "./peInspector.js";
+import { discoverSuiteBinaries, indexNativeSuite } from "./suiteIndexer.js";
+import { scanModuleL2 } from "./backgroundScanner.js";
+import { discoverAsarNativeAddons } from "./jsBundleIndexer.js";
+import { extractGoPclntab, extractRustMetadata } from "./nativeSymbols.js";
+import { inspectFlutterAot, inspectHermesBytecode, mergeMultiDex } from "./dexFastPass.js";
 import { analyzeWithRizin, resolveRizinBinary } from "./rizinFast.js";
 import { extractZipEntryToFile, listZipEntries, readZipEntryBuffer } from "./zipLite.js";
 
@@ -164,7 +170,11 @@ function detectCompanionTarget(inputPath) {
     if (entries.some((f) => /\.(js|mjs|cjs|ts)$/i.test(f))) {
       return { kind: "electron", path: inputPath, containerDir: inputPath, format: "directory" };
     }
-    throw new Error("Klasörde tanınabilir Electron/JS veya Unity .NET uygulaması bulunamadı.");
+    const suiteProbe = discoverSuiteBinaries(inputPath, { maxModules: 5, maxDepth: 2 });
+    if (suiteProbe.totalFound > 0) {
+      return { kind: "native-suite", path: inputPath, containerDir: inputPath };
+    }
+    throw new Error("Klasörde tanınabilir Electron/JS, Unity veya native (EXE/DLL) uygulaması bulunamadı.");
   }
 
   if (ext === ".apk") {
@@ -340,13 +350,110 @@ function extractReadableStringsFromBuffer(buf, minLen = 5, maxStrings = 6000) {
 }
 
 export class TargetSession {
-  constructor(reaClient, onProgress = () => {}) {
+  constructor(reaClient, onProgress = () => {}, { binaryIndexStore = null } = {}) {
     this.rea = reaClient;
     this.onProgress = onProgress;
+    this.binaryIndexStore = binaryIndexStore;
     this.activeTarget = null;
+    this.l2AbortController = null;
+    this.userQueryActive = false;
+  }
+
+  setUserQueryActive(active) {
+    this.userQueryActive = Boolean(active);
+  }
+
+  startBackgroundL2Scan(target, opts = {}) {
+    if (this.l2AbortController) {
+      try {
+        this.l2AbortController.abort();
+      } catch {
+        // ignore
+      }
+      this.l2AbortController = null;
+    }
+    if (!target?.indexModuleId || !target?.peInfo?.ok || !this.binaryIndexStore) return null;
+    const mod = this.binaryIndexStore.getModuleById(target.indexModuleId);
+    if (mod?.stageL2 === 1) return null;
+
+    const ac = new AbortController();
+    this.l2AbortController = ac;
+    return scanModuleL2({
+      filePath: target.path,
+      peInfo: target.peInfo,
+      moduleId: target.indexModuleId,
+      indexStore: this.binaryIndexStore,
+      signal: ac.signal,
+      shouldPause: () => this.userQueryActive,
+      ...opts,
+    })
+      .then((res) => {
+        if (!res.cancelled && this.activeTarget === target) {
+          target.coverage = this.binaryIndexStore.getModuleCoverage(target.indexModuleId);
+          target.l2Stats = res;
+        }
+        return res;
+      })
+      .catch(() => null);
+  }
+
+  _ensureIndexStore() {
+    if (!this.binaryIndexStore) {
+      this.binaryIndexStore = new BinaryIndexStore();
+    }
+    return this.binaryIndexStore;
+  }
+
+  queryExplorerItems({ query = "", offset = 0, limit = 150, filter = "all" } = {}) {
+    const target = this.activeTarget;
+    if (!target) {
+      return { items: [], total: 0, offset: 0, limit, hasMore: false, coverage: null, limitations: [] };
+    }
+    if (target.indexModuleId && this.binaryIndexStore) {
+      const res = this.binaryIndexStore.queryExplorerItems({
+        moduleId: target.indexModuleId,
+        query,
+        offset,
+        limit,
+        filter,
+      });
+      return {
+        ...res,
+        labels: res.items.map((it) => it.displayLabel),
+      };
+    }
+    const rawItems =
+      target.explorerItems ||
+      target.files ||
+      target.classes ||
+      (target.types || []).map((t) => (typeof t === "string" ? t : t.full_name || t.name || String(t))) ||
+      [];
+    const q = String(query || "").trim().toLowerCase();
+    const filtered = q ? rawItems.filter((it) => String(it).toLowerCase().includes(q)) : rawItems;
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    const safeLimit = Math.min(1000, Math.max(1, Number(limit) || 150));
+    const slice = filtered.slice(safeOffset, safeOffset + safeLimit);
+    return {
+      items: slice.map((label) => ({ displayLabel: String(label) })),
+      labels: slice.map((label) => String(label)),
+      total: filtered.length,
+      offset: safeOffset,
+      limit: safeLimit,
+      hasMore: safeOffset + slice.length < filtered.length,
+      coverage: target.coverage || null,
+      limitations: target.limitations || [],
+    };
   }
 
   async closeCurrent(settings) {
+    if (this.l2AbortController) {
+      try {
+        this.l2AbortController.abort();
+      } catch {
+        // ignore
+      }
+      this.l2AbortController = null;
+    }
     if (this.activeTarget?.kind === "native") {
       try {
         await this.rea.callTool(settings, "close_binary", {}, 15_000);
@@ -371,6 +478,9 @@ export class TargetSession {
     }
     if (detected.kind === "electron") {
       return await this.openElectronOrJs(settings, detected);
+    }
+    if (detected.kind === "native-suite") {
+      return await this.openNativeSuite(settings, detected);
     }
     if (detected.kind === "managed" || detected.kind === "managed-or-native") {
       try {
@@ -832,6 +942,35 @@ export class TargetSession {
       }
     }
 
+    if (allClasses.length === 0 && allZipEntries.length > 0) {
+      try {
+        const dexEntries = allZipEntries
+          .filter((e) => /(?:^|\/)classes\d*\.dex$/i.test(e.name))
+          .slice(0, 12)
+          .map((e) => ({ name: e.name, buffer: readZipEntryBuffer(e.apkPath, e) }))
+          .filter((d) => d.buffer?.length);
+        if (dexEntries.length > 0) {
+          const merged = mergeMultiDex(dexEntries);
+          if (merged.ok && merged.classes.length > 0) {
+            allClasses = merged.classes;
+          }
+        }
+      } catch {
+        // fast-pass DEX fallback optional
+      }
+    }
+    if (rnBundle?.buffer) {
+      const hbc = inspectHermesBytecode(rnBundle.buffer);
+      if (hbc.ok) {
+        rnBundle.hermes = hbc;
+        runtimeHints.push(`Hermes HBC v${hbc.version}${hbc.isHermesV1 ? " (V1)" : ""}`);
+      }
+    }
+    if (engines.flutter && allZipEntries.length > 0) {
+      const fl = inspectFlutterAot({ zipEntries: allZipEntries });
+      if (fl.dartVersionHint) runtimeHints.push(`Dart ${fl.dartVersionHint}`);
+    }
+
     // DEX gürültü ve karartma (ProGuard/R8) uyarıları
     const dexStats = classifyDexClasses(allClasses, packageName);
     for (const w of dexStats.warnings) {
@@ -937,6 +1076,16 @@ export class TargetSession {
       });
     }
 
+    const nativeAddons = discoverAsarNativeAddons(detected.path);
+    if (nativeAddons.length > 0) {
+      warnings.push({
+        severity: "info",
+        code: "electron_native_addons",
+        title: `${nativeAddons.length} native .node eklentisi tespit edildi`,
+        detail: `app.asar.unpacked altında native modüller bulundu: ${nativeAddons.slice(0, 6).map((a) => a.name).join(", ")}.`,
+      });
+    }
+
     this.activeTarget = {
       kind: "electron",
       displayName: path.basename(detected.exePath || detected.containerDir || detected.path),
@@ -946,6 +1095,7 @@ export class TargetSession {
       evidenceId,
       summary: info,
       files,
+      nativeAddons,
       warnings,
     };
     return this.activeTarget;
@@ -1035,6 +1185,59 @@ export class TargetSession {
     return this.activeTarget;
   }
 
+  async openNativeSuite(_settings, detected) {
+    this.onProgress(`Çok modüllü Windows uygulama klasörü taranıyor: ${path.basename(detected.path)}...`);
+    const store = this._ensureIndexStore();
+    const suite = await indexNativeSuite({
+      dirPath: detected.path,
+      indexStore: store,
+      concurrency: 4,
+      maxModules: 250,
+      onProgress: ({ phase, done, total }) => {
+        if (phase === "inspect" && (done === total || done % 10 === 0)) {
+          this.onProgress(`Suite L0/L1 taraması: ${done}/${total} modül`);
+        }
+      },
+    });
+    const primary = suite.modules[0] || null;
+    const totalFunctions = suite.modules.reduce((sum, m) => sum + (m.functionCount || 0), 0);
+    const coverage = primary ? store.getModuleCoverage(primary.moduleId) : null;
+    const warnings = suite.limitations
+      .filter((l) => l.severity === "warning")
+      .map((l) => ({ severity: "warning", code: l.code, title: "Suite kapsam uyarısı", detail: l.message }));
+
+    this.activeTarget = {
+      kind: "native",
+      isSuite: true,
+      displayName: path.basename(detected.path),
+      path: primary?.path || detected.path,
+      suiteDir: detected.path,
+      runtimeHint: `Native Suite (${suite.modules.length} modül · ${totalFunctions.toLocaleString("tr-TR")} fn · %${Math.round((suite.links?.resolutionRatio || 0) * 100)} link)`,
+      peInfo: primary?.peInfo || null,
+      indexModuleId: primary?.moduleId || null,
+      suiteModules: suite.modules.map(({ peInfo: _p, ...m }) => m),
+      suiteLinks: suite.links,
+      ipcHints: suite.ipcHints || [],
+      coverage,
+      limitations: suite.limitations || [],
+      ghidraStatus: "idle",
+      reaBinaryOpen: false,
+      procedures: primary?.peInfo?.explorerProcedures || [],
+      explorerItems: null,
+      warnings,
+      overview: {
+        suite: {
+          dirPath: detected.path,
+          moduleCount: suite.modules.length,
+          totalFunctions,
+          links: suite.links,
+          ipcHintCount: (suite.ipcHints || []).length,
+        },
+      },
+    };
+    return this.activeTarget;
+  }
+
   async openNative(settings, detected) {
     this.onProgress("Native ikili dosya Ghidra ile analiz ediliyor (ilk analiz 20-90 sn sürebilir)...");
 
@@ -1071,22 +1274,39 @@ export class TargetSession {
       }
     }
 
+    const peInfo = await inspectPeBinary(detected.path);
+    const isLargeBinary = Boolean(peInfo?.ok && peInfo.fileSize >= 32 * 1024 * 1024);
+
     let goInfo = null;
     let rustInfo = null;
-    try {
-      const g = await this.rea.callTool(settings, "inspect_go_binary", { path: detected.path }, 20_000);
-      goInfo = unwrapReaData(g);
-    } catch {
-      goInfo = null;
-    }
-    try {
-      const r = await this.rea.callTool(settings, "inspect_rust_binary", { path: detected.path }, 20_000);
-      rustInfo = unwrapReaData(r);
-    } catch {
-      rustInfo = null;
+    if (peInfo?.ok && isLargeBinary) {
+      try {
+        const localGo = await extractGoPclntab(detected.path, peInfo, { maxScanBytes: 8 * 1024 * 1024 });
+        if (localGo.ok) goInfo = { is_go: true, go_version: localGo.goVersion, function_count: localGo.functions.length };
+      } catch {
+        goInfo = null;
+      }
+      try {
+        const localRust = await extractRustMetadata(detected.path, peInfo, { maxBytes: 4 * 1024 * 1024 });
+        if (localRust.isRust) rustInfo = { has_auditable_metadata: true, ...localRust };
+      } catch {
+        rustInfo = null;
+      }
+    } else if (!isLargeBinary) {
+      try {
+        const g = await this.rea.callTool(settings, "inspect_go_binary", { path: detected.path }, 10_000);
+        goInfo = unwrapReaData(g);
+      } catch {
+        goInfo = null;
+      }
+      try {
+        const r = await this.rea.callTool(settings, "inspect_rust_binary", { path: detected.path }, 10_000);
+        rustInfo = unwrapReaData(r);
+      } catch {
+        rustInfo = null;
+      }
     }
 
-    const peInfo = await inspectPeBinary(detected.path);
     if (peInfo?.ok && peInfo.packedLikely) {
       const highSecs = peInfo.sections
         .filter((s) => s.entropy >= 7.2 && s.rawSize >= 16384)
@@ -1099,38 +1319,132 @@ export class TargetSession {
         detail: `Yüksek entropili PE bölümleri: ${highSecs}. PE Import/Export ve metin envanteri anında çıkarıldı; gerekirse Ghidra Derin Analiz başlatılabilir.`,
       });
     }
+    if (peInfo?.ok && Array.isArray(peInfo.limitations)) {
+      const lowCov = peInfo.limitations.find((l) => l.code === "packed_low_coverage");
+      if (lowCov) {
+        warnings.push({
+          severity: "warning",
+          code: lowCov.code,
+          title: "Statik kapsam yetersiz",
+          detail: lowCov.message,
+        });
+      }
+    }
 
     let openRes = null;
     let overview = {};
     let sampleProcedures = [];
     let ghidraStatus = "idle";
+    let indexModuleId = null;
+    let coverage = null;
 
     if (peInfo?.ok) {
-      // Anında Açılış (< 1 sn): Gerçek Windows PE ikililerinde Ghidra'yı açılışta bloklamadan
-      // PE başlığı, bölümler, import/export ve kaynakları anında yükle; Ghidra isteğe bağlı çalışır.
-      this.onProgress("Hızlı PE analizi tamamlandı (Ghidra isteğe bağlı arka planda çalıştırılabilir)...");
-      try {
-        const peRes = await this.rea.callTool(
-          settings,
-          "inspect_pe_resources",
-          { path: detected.path },
-          15_000,
-        );
-        overview = unwrapReaData(peRes) || {};
-      } catch {
-        overview = {};
+      // Anında Açılış (< 3 sn): Streaming PE + .pdata (UNW_FLAG_CHAININFO) + kalıcı SQLite WAL indeks.
+      this.onProgress(
+        `Hızlı PE + .pdata analizi tamamlandı (${(peInfo.pdataStats?.functionCount ?? 0).toLocaleString("tr-TR")} fonksiyon)...`,
+      );
+      if (!isLargeBinary) {
+        try {
+          const peRes = await this.rea.callTool(
+            settings,
+            "inspect_pe_resources",
+            { path: detected.path },
+            10_000,
+          );
+          overview = unwrapReaData(peRes) || {};
+        } catch {
+          overview = {};
+        }
       }
+
+      try {
+        const store = this._ensureIndexStore();
+        const mod = store.upsertModule({
+          path: detected.path,
+          displayName: path.basename(detected.exePath || detected.path),
+          format: "pe",
+          arch: peInfo.arch,
+          is64: peInfo.is64,
+          imageBase: peInfo.imageBaseHex || String(peInfo.imageBase),
+          fileSize: peInfo.fileSize,
+          mtimeMs: peInfo.mtimeMs,
+          quickFingerprint: peInfo.quickFingerprint,
+          packedLikely: peInfo.packedLikely,
+          pdataCoverage: peInfo.pdataStats?.coverageRatio ?? 0,
+          limitations: peInfo.limitations || [],
+        });
+        indexModuleId = mod.id;
+        if (!mod.reused) {
+          const allFns = [
+            ...(peInfo.functions || []),
+            ...(peInfo.imports || []).map((im) => ({
+              rva: 0,
+              endRva: 0,
+              size: 0,
+              name: `${im.dll}::${im.name}`,
+              nameSource: "import",
+              isExternal: true,
+            })),
+            ...(peInfo.delayImports || []).map((im) => ({
+              rva: 0,
+              endRva: 0,
+              size: 0,
+              name: `${im.dll}::${im.name}`,
+              nameSource: "delay_import",
+              isExternal: true,
+            })),
+          ];
+          store.replaceFunctionsBatch(mod.id, allFns);
+          const links = [
+            ...(peInfo.imports || []).map((im) => ({
+              direction: "import",
+              targetModule: im.dll,
+              symbolName: im.name,
+              ordinal: im.ordinal,
+              kind: "import",
+            })),
+            ...(peInfo.delayImports || []).map((im) => ({
+              direction: "import",
+              targetModule: im.dll,
+              symbolName: im.name,
+              ordinal: im.ordinal,
+              kind: "delay_import",
+            })),
+            ...(peInfo.exports || []).map((ex) => ({
+              direction: "export",
+              targetModule: null,
+              symbolName: ex.name,
+              ordinal: ex.ordinal,
+              rva: ex.rvaNum || 0,
+              kind: ex.forwarder ? "forwarder" : "export",
+            })),
+          ];
+          store.replaceLinksBatch(mod.id, links);
+          if (peInfo.strings?.length) {
+            store.replaceStringsBatch(mod.id, peInfo.strings);
+          }
+        }
+        coverage = store.getModuleCoverage(mod.id);
+      } catch {
+        indexModuleId = null;
+        coverage = null;
+      }
+
       overview = {
         ...overview,
         pe: {
           arch: peInfo.arch,
           entryPointRva: peInfo.entryPointRva,
           packedLikely: peInfo.packedLikely,
+          fileSize: peInfo.fileSize,
+          pdataStats: peInfo.pdataStats,
           sections: peInfo.sections,
           importedDlls: peInfo.importedDlls,
           importCount: peInfo.imports.length,
+          delayImportCount: (peInfo.delayImports || []).length,
           exportCount: peInfo.exports.length,
           sampleStrings: peInfo.strings.slice(0, 60),
+          limitations: peInfo.limitations || [],
         },
       };
       sampleProcedures = peInfo.explorerProcedures;
@@ -1208,6 +1522,9 @@ export class TargetSession {
       openInfo: openRes ? unwrapReaData(openRes) : null,
       overview,
       peInfo: peInfo?.ok ? peInfo : null,
+      indexModuleId,
+      coverage,
+      limitations: peInfo?.limitations || [],
       ghidraStatus,
       reaBinaryOpen: Boolean(openRes),
       procedures: sampleProcedures,

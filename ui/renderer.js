@@ -396,25 +396,66 @@ function renderActiveTarget(target) {
   if (target.runtimeHint) parts.push(target.runtimeHint);
   if (target.runtimeHints?.length) parts.push(target.runtimeHints.join(", "));
   if (target.apkParts?.length > 1) parts.push(`${target.apkParts.length} APK parçası`);
-  if (target.totalItems !== undefined) parts.push(`${target.totalItems} öğe`);
+  if (target.coverage?.summaryText) {
+    parts.push(target.coverage.summaryText);
+  } else if (target.totalItems !== undefined) {
+    parts.push(`${target.totalItems} öğe`);
+  }
   els.activeTargetMeta.textContent = parts.join(" · ");
   renderTargetWarnings(target.warnings || []);
   const showDeepBtn =
     target.kind === "native" && target.ghidraStatus !== "ready" && target.ghidraStatus !== "rizin";
   els.targetActionsRow?.classList.toggle("hidden", !showDeepBtn);
   els.explorerSearch.classList.remove("hidden");
+  state.explorerPagedItems = Array.isArray(target.items) ? [...target.items] : [];
+  state.explorerPagedTotal = Number(target.totalItems ?? state.explorerPagedItems.length);
+  state.explorerPagedQuery = "";
   renderExplorerItems();
 }
 
-function renderExplorerItems({ more = false } = {}) {
+let explorerQuerySeq = 0;
+let explorerSearchTimer = null;
+
+async function renderExplorerItems({ more = false } = {}) {
   const target = state.activeTarget;
   if (!target) return;
-  const q = els.explorerSearch.value.trim().toLowerCase();
-  const list = (target.items || []).filter((item) => !q || String(item).toLowerCase().includes(q));
+  const q = els.explorerSearch.value.trim();
 
-  state.explorerShown = more ? state.explorerShown + EXPLORER_PAGE : EXPLORER_PAGE;
-  const shown = list.slice(0, state.explorerShown);
-  const prevShown = more ? state.explorerShown - EXPLORER_PAGE : 0;
+  let shown = [];
+  let totalCount = 0;
+  let prevShown = 0;
+
+  if (target.paginated && typeof api.queryTargetItems === "function") {
+    const seq = ++explorerQuerySeq;
+    const isSameQuery = q === (state.explorerPagedQuery || "");
+    const offset = more && isSameQuery ? (state.explorerPagedItems || []).length : 0;
+    prevShown = offset;
+    if (more || !isSameQuery || offset > 0 || (state.explorerPagedItems || []).length === 0) {
+      try {
+        const res = await api.queryTargetItems({ query: q, offset, limit: EXPLORER_PAGE });
+        if (seq !== explorerQuerySeq) return;
+        const pageLabels = res.labels || (res.items || []).map((it) => it.displayLabel || String(it));
+        state.explorerPagedItems =
+          more && isSameQuery ? [...(state.explorerPagedItems || []), ...pageLabels] : pageLabels;
+        state.explorerPagedTotal = Number(res.total ?? state.explorerPagedItems.length);
+        state.explorerPagedQuery = q;
+        if (res.coverage?.summaryText && els.activeTargetMeta) {
+          target.coverage = res.coverage;
+        }
+      } catch {
+        // Fallback to currently loaded items
+      }
+    }
+    shown = state.explorerPagedItems || [];
+    totalCount = state.explorerPagedTotal ?? shown.length;
+  } else {
+    const qLower = q.toLowerCase();
+    const list = (target.items || []).filter((item) => !qLower || String(item).toLowerCase().includes(qLower));
+    state.explorerShown = more ? state.explorerShown + EXPLORER_PAGE : EXPLORER_PAGE;
+    shown = list.slice(0, state.explorerShown);
+    totalCount = list.length;
+    prevShown = more ? state.explorerShown - EXPLORER_PAGE : 0;
+  }
 
   els.explorerList.innerHTML = "";
   if (shown.length === 0) {
@@ -447,27 +488,27 @@ function renderExplorerItems({ more = false } = {}) {
     frag.appendChild(div);
   }
 
-  if (list.length > shown.length) {
+  if (totalCount > shown.length) {
     const moreBtn = document.createElement("button");
     moreBtn.type = "button";
     moreBtn.className = "explorer-more";
     moreBtn.setAttribute(
       "aria-label",
-      `Daha fazla göster, ${shown.length} / ${list.length} öğe gösteriliyor`,
+      `Daha fazla göster, ${shown.length} / ${totalCount} öğe gösteriliyor`,
     );
     const label = document.createElement("span");
     label.textContent = "Daha fazla göster";
     const count = document.createElement("span");
     count.className = "explorer-more-count";
-    count.textContent = `${shown.length} / ${list.length}`;
+    count.textContent = `${shown.length.toLocaleString("tr-TR")} / ${totalCount.toLocaleString("tr-TR")}`;
     moreBtn.appendChild(label);
     moreBtn.appendChild(count);
     moreBtn.addEventListener("click", () => renderExplorerItems({ more: true }));
     frag.appendChild(moreBtn);
-  } else if (list.length > EXPLORER_PAGE) {
+  } else if (totalCount > EXPLORER_PAGE) {
     const end = document.createElement("div");
     end.className = "explorer-end";
-    end.textContent = `${list.length} öğenin tamamı gösteriliyor`;
+    end.textContent = `${totalCount.toLocaleString("tr-TR")} öğenin tamamı gösteriliyor`;
     frag.appendChild(end);
   }
 
@@ -1680,7 +1721,14 @@ async function openPhonePackage(packageName) {
 els.btnScanDevices.addEventListener("click", scanDevices);
 els.btnLoadPackages.addEventListener("click", loadPhonePackages);
 els.adbFilterInput.addEventListener("input", renderAdbPackages);
-els.explorerSearch.addEventListener("input", () => renderExplorerItems());
+els.explorerSearch.addEventListener("input", () => {
+  if (state.activeTarget?.paginated) {
+    clearTimeout(explorerSearchTimer);
+    explorerSearchTimer = setTimeout(() => renderExplorerItems(), 120);
+  } else {
+    renderExplorerItems();
+  }
+});
 
 els.btnForegroundApp.addEventListener("click", async () => {
   const serial = els.adbDeviceSelect.value;

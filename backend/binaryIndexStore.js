@@ -1,0 +1,842 @@
+// REA Studio — Büyük ölçekli binary indeks ve decompile önbellek deposu.
+// Tek yazıcılı SQLite WAL + FTS5 trigram (detail=none) + sıkıştırılmış decompile cache + karantina.
+
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { DatabaseSync } from "node:sqlite";
+import { WORKSPACE_DIR } from "../config/defaults.js";
+
+export const DEFAULT_INDEX_DB_PATH = path.join(WORKSPACE_DIR, "binary-index.db");
+
+const FTS_FULL_LIMIT = 50_000;
+const LIKE_CAP = 10_000;
+const FUNCTION_FILTERS = {
+  all: "",
+  named: "substr(f.name,1,4) <> 'sub_'",
+  unnamed: "substr(f.name,1,4) = 'sub_'",
+  external: "f.is_external = 1",
+  internal: "f.is_external = 0",
+};
+
+const now = () => new Date().toISOString();
+const num = (v, d = 0) => (v != null && Number.isFinite(Number(v)) ? Number(v) : d);
+const text = (v, d = "") => (v == null ? d : String(v));
+const flag = (v) => (v ? 1 : 0);
+const hex = (v) => `0x${(Number(v) >>> 0).toString(16)}`;
+const cleanQuery = (q) => String(q ?? "").replaceAll("\0", "").trim();
+const likePattern = (q) => `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+const clampPage = (offset, limit, fallback = 150) => ({
+  offset: Math.max(0, Math.trunc(num(offset, 0))),
+  limit: Math.min(1000, Math.max(1, Math.trunc(num(limit, fallback)))),
+});
+
+function parseJson(value, fallback) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * `detail=none` FTS5 modunda >3 karakter phrase sorguları desteklenmediği için
+ * sorguyu tekil 3 karakterlik trigram token'larının AND birleşimine çevirir.
+ */
+function trigramMatch(query) {
+  const chars = Array.from(query);
+  const grams = new Set();
+  for (let i = 0; i + 3 <= chars.length && grams.size < 64; i++) {
+    grams.add(`"${chars.slice(i, i + 3).join("").replaceAll('"', '""')}"`);
+  }
+  return [...grams].join(" AND ");
+}
+
+function toExplorerItem(row) {
+  const isExternal = row.is_external === 1;
+  const rvaHex = hex(row.rva);
+  return {
+    id: row.id,
+    rva: row.rva,
+    rvaHex,
+    endRva: row.end_rva,
+    size: row.size,
+    name: row.name,
+    nameSource: row.name_source,
+    isExternal,
+    displayLabel: isExternal
+      ? `[Harici DLL] ${row.name} (EXTERNAL:${row.name.replace("::", "!")})`
+      : `${row.name} (${rvaHex})`,
+  };
+}
+
+export class BinaryIndexStore {
+  #db;
+  #statements = new Map();
+  #hasFunctionsFts = false;
+  #hasStringsFts = false;
+
+  constructor(dbPathOrOpts = DEFAULT_INDEX_DB_PATH) {
+    const dbPath =
+      typeof dbPathOrOpts === "string"
+        ? dbPathOrOpts
+        : dbPathOrOpts?.dbPath || DEFAULT_INDEX_DB_PATH;
+    this.dbPath = dbPath;
+    if (dbPath !== ":memory:") fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    this.#db = new DatabaseSync(dbPath);
+    this.#db.exec(`
+      PRAGMA busy_timeout = 5000;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA temp_store = MEMORY;
+      PRAGMA cache_size = -32000;
+      PRAGMA foreign_keys = ON;
+    `);
+    this._migrate();
+  }
+
+  _migrate() {
+    const { user_version: version } = this.#db.prepare("PRAGMA user_version").get();
+    if (version < 1) {
+      this.#tx(() => {
+        this.#db.exec(`
+          CREATE TABLE IF NOT EXISTS modules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            path TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            format TEXT NOT NULL DEFAULT 'pe',
+            arch TEXT,
+            is64 INTEGER DEFAULT 1,
+            image_base TEXT,
+            file_size INTEGER DEFAULT 0,
+            mtime_ms REAL DEFAULT 0,
+            quick_fingerprint TEXT,
+            content_sha256 TEXT,
+            packed_likely INTEGER DEFAULT 0,
+            stage_l0 INTEGER DEFAULT 0,
+            stage_l1 INTEGER DEFAULT 0,
+            stage_l2 INTEGER DEFAULT 0,
+            function_count INTEGER DEFAULT 0,
+            named_count INTEGER DEFAULT 0,
+            external_count INTEGER DEFAULT 0,
+            link_count INTEGER DEFAULT 0,
+            string_count INTEGER DEFAULT 0,
+            pdata_coverage REAL DEFAULT 0,
+            limitations_json TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS functions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            module_id INTEGER NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
+            rva INTEGER NOT NULL,
+            end_rva INTEGER DEFAULT 0,
+            size INTEGER DEFAULT 0,
+            name TEXT NOT NULL,
+            name_source TEXT NOT NULL DEFAULT 'pdata',
+            is_external INTEGER NOT NULL DEFAULT 0,
+            sort_rank INTEGER NOT NULL DEFAULT 2,
+            lib_match TEXT
+          );
+          CREATE INDEX IF NOT EXISTS idx_fn_mod_rank ON functions (module_id, sort_rank, rva);
+          CREATE INDEX IF NOT EXISTS idx_fn_mod_rva ON functions (module_id, rva);
+
+          CREATE TABLE IF NOT EXISTS edges (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            module_id INTEGER NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
+            src_rva INTEGER NOT NULL,
+            dst_rva INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            confidence REAL NOT NULL DEFAULT 1.0,
+            site_rva INTEGER DEFAULT 0
+          );
+          CREATE INDEX IF NOT EXISTS idx_edge_src ON edges (module_id, src_rva, kind);
+          CREATE INDEX IF NOT EXISTS idx_edge_dst ON edges (module_id, dst_rva, kind);
+
+          CREATE TABLE IF NOT EXISTS links (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            module_id INTEGER NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
+            direction TEXT NOT NULL,
+            target_module TEXT,
+            symbol_name TEXT NOT NULL,
+            ordinal INTEGER,
+            rva INTEGER DEFAULT 0,
+            kind TEXT NOT NULL DEFAULT 'import',
+            confidence REAL NOT NULL DEFAULT 1.0
+          );
+          CREATE INDEX IF NOT EXISTS idx_links_mod_dir ON links (module_id, direction, symbol_name);
+
+          CREATE TABLE IF NOT EXISTS strings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            module_id INTEGER NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
+            file_offset INTEGER DEFAULT 0,
+            rva INTEGER DEFAULT 0,
+            encoding TEXT DEFAULT 'ascii',
+            value TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_strings_mod ON strings (module_id, id);
+
+          CREATE TABLE IF NOT EXISTS stage_progress (
+            module_id INTEGER NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
+            stage TEXT NOT NULL,
+            status TEXT NOT NULL,
+            progress REAL DEFAULT 0,
+            detail TEXT DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(module_id, stage)
+          );
+
+          CREATE TABLE IF NOT EXISTS decompile_cache (
+            cache_key TEXT PRIMARY KEY,
+            module_fingerprint TEXT,
+            rva TEXT,
+            analyzer TEXT,
+            analyzer_version TEXT,
+            code_zlib BLOB,
+            meta_json TEXT NOT NULL DEFAULT '{}',
+            error_code TEXT,
+            fail_count INTEGER NOT NULL DEFAULT 0,
+            quarantined INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+          );
+        `);
+        this.#createFts("strings_fts", "module_id UNINDEXED, string_id UNINDEXED, value");
+        this.#createFts("functions_fts", "module_id UNINDEXED, fn_id UNINDEXED, name");
+        this.#db.exec("PRAGMA user_version = 1");
+      });
+    }
+    const exists = this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+    this.#hasFunctionsFts = Boolean(exists.get("functions_fts"));
+    this.#hasStringsFts = Boolean(exists.get("strings_fts"));
+  }
+
+  #createFts(table, columns) {
+    for (const options of ["tokenize='trigram', detail=none", "tokenize='trigram'"]) {
+      try {
+        this.#db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS ${table} USING fts5(${columns}, ${options})`);
+        return;
+      } catch {
+        // Fallback to standard trigram or LIKE if FTS5 unavailable.
+      }
+    }
+  }
+
+  #stmt(sql) {
+    let statement = this.#statements.get(sql);
+    if (!statement) {
+      statement = this.#db.prepare(sql);
+      this.#statements.set(sql, statement);
+    }
+    return statement;
+  }
+
+  #tx(work) {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = work();
+      this.#db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      try {
+        this.#db.exec("ROLLBACK");
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  #batch(rows, batchSize, insert) {
+    const step = Math.max(1, Math.trunc(batchSize) || 50_000);
+    for (let i = 0; i < rows.length; i += step) {
+      const end = Math.min(rows.length, i + step);
+      this.#tx(() => {
+        for (let j = i; j < end; j++) insert(rows[j]);
+      });
+    }
+  }
+
+  #mapModule(row) {
+    if (!row) return null;
+    const out = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (k === "limitations_json") continue;
+      out[k.replace(/_(\w)/g, (_, c) => c.toUpperCase())] = v;
+    }
+    out.limitations = parseJson(row.limitations_json, []);
+    return out;
+  }
+
+  getModuleByPath(filePath) {
+    return this.#mapModule(this.#stmt("SELECT * FROM modules WHERE path = ?").get(text(filePath)));
+  }
+
+  getModuleById(moduleId) {
+    return this.#mapModule(this.#stmt("SELECT * FROM modules WHERE id = ?").get(moduleId));
+  }
+
+  upsertModule(meta) {
+    const fp = text(meta.quickFingerprint);
+    const old = this.getModuleByPath(meta.path);
+    if (old && fp && old.quickFingerprint === fp && old.stageL1 === 1) {
+      return { ...old, reused: true };
+    }
+    this.#tx(() => {
+      this.#stmt(
+        `INSERT INTO modules (
+           path, display_name, format, arch, is64, image_base, file_size, mtime_ms,
+           quick_fingerprint, packed_likely, stage_l0, pdata_coverage, limitations_json, updated_at
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(path) DO UPDATE SET
+           display_name=excluded.display_name, format=excluded.format, arch=excluded.arch,
+           is64=excluded.is64, image_base=excluded.image_base, file_size=excluded.file_size,
+           mtime_ms=excluded.mtime_ms, quick_fingerprint=excluded.quick_fingerprint,
+           packed_likely=excluded.packed_likely, stage_l0=excluded.stage_l0,
+           pdata_coverage=excluded.pdata_coverage, limitations_json=excluded.limitations_json,
+           updated_at=excluded.updated_at, stage_l1=0, stage_l2=0,
+           function_count=0, named_count=0, external_count=0`,
+      ).run(
+        text(meta.path),
+        text(meta.displayName || path.basename(text(meta.path))),
+        text(meta.format || "pe"),
+        text(meta.arch),
+        flag(meta.is64 ?? true),
+        text(meta.imageBase),
+        num(meta.fileSize),
+        num(meta.mtimeMs),
+        fp,
+        flag(meta.packedLikely),
+        flag(meta.stageL0 ?? true),
+        num(meta.pdataCoverage),
+        JSON.stringify(Array.isArray(meta.limitations) ? meta.limitations : []),
+        now(),
+      );
+    });
+    const mod = this.getModuleByPath(meta.path);
+    this.setStageProgress(mod.id, "L0", "done", 1, `${mod.arch || "pe"} başlık okundu`);
+    return { ...mod, reused: false };
+  }
+
+  setStageProgress(moduleId, stage, status, progress = 0, detail = "") {
+    this.#stmt(
+      `INSERT INTO stage_progress (module_id, stage, status, progress, detail, updated_at)
+       VALUES (?,?,?,?,?,?)
+       ON CONFLICT(module_id, stage) DO UPDATE SET
+         status=excluded.status, progress=excluded.progress,
+         detail=excluded.detail, updated_at=excluded.updated_at`,
+    ).run(moduleId, text(stage), text(status), num(progress), text(detail), now());
+  }
+
+  replaceFunctionsBatch(moduleId, funcs, { batchSize = 50_000 } = {}) {
+    this.#tx(() => {
+      this.#stmt("UPDATE modules SET stage_l1 = 0 WHERE id = ?").run(moduleId);
+      if (this.#hasFunctionsFts) this.#stmt("DELETE FROM functions_fts WHERE module_id = ?").run(moduleId);
+      this.#stmt("DELETE FROM functions WHERE module_id = ?").run(moduleId);
+    });
+
+    const fullFts = funcs.length <= FTS_FULL_LIMIT;
+    const insFn = this.#stmt(
+      "INSERT INTO functions (module_id, rva, end_rva, size, name, name_source, is_external, sort_rank, lib_match) VALUES (?,?,?,?,?,?,?,?,?)",
+    );
+    const insFts = this.#hasFunctionsFts
+      ? this.#stmt("INSERT INTO functions_fts (rowid, module_id, fn_id, name) VALUES (?,?,?,?)")
+      : null;
+
+    let namedCount = 0;
+    let externalCount = 0;
+
+    this.#batch(funcs, batchSize, (f) => {
+      const name = text(f.name);
+      const isExt = flag(f.isExternal ?? f.external);
+      if (isExt) externalCount++;
+      const isNamed = name.length > 0 && !name.startsWith("sub_");
+      if (isNamed) namedCount++;
+      const nameSource = text(f.nameSource || (isExt ? "import" : "pdata"));
+      const sortRank = isExt ? 3 : nameSource === "export" || nameSource === "entry" ? 0 : isNamed ? 1 : 2;
+      const rvaVal = typeof f.rva === "string" ? Number.parseInt(f.rva.replace(/^0x/i, ""), 16) || 0 : num(f.rva);
+      const endVal = typeof f.endRva === "string" ? Number.parseInt(f.endRva.replace(/^0x/i, ""), 16) || 0 : num(f.endRva);
+      const { lastInsertRowid } = insFn.run(
+        moduleId,
+        rvaVal,
+        endVal,
+        num(f.size),
+        name,
+        nameSource,
+        isExt,
+        sortRank,
+        f.libMatch ? text(f.libMatch) : null,
+      );
+      if (insFts && (fullFts || isNamed)) {
+        insFts.run(lastInsertRowid, moduleId, lastInsertRowid, name);
+      }
+    });
+
+    this.#tx(() => {
+      this.#stmt(
+        "UPDATE modules SET function_count=?, named_count=?, external_count=?, stage_l1=1, updated_at=? WHERE id=?",
+      ).run(funcs.length, namedCount, externalCount, now(), moduleId);
+      this.setStageProgress(moduleId, "L1", "done", 1, `${funcs.length} fonksiyon`);
+    });
+  }
+
+  replaceLinksBatch(moduleId, links, { batchSize = 50_000 } = {}) {
+    this.#tx(() => this.#stmt("DELETE FROM links WHERE module_id = ?").run(moduleId));
+    const ins = this.#stmt(
+      "INSERT INTO links (module_id, direction, target_module, symbol_name, ordinal, rva, kind, confidence) VALUES (?,?,?,?,?,?,?,?)",
+    );
+    this.#batch(links, batchSize, (l) => {
+      ins.run(
+        moduleId,
+        text(l.direction || "import"),
+        l.targetModule ? text(l.targetModule) : null,
+        text(l.symbolName || l.name),
+        l.ordinal != null ? num(l.ordinal) : null,
+        num(l.rva),
+        text(l.kind || "import"),
+        num(l.confidence, 1.0),
+      );
+    });
+    this.#stmt("UPDATE modules SET link_count=?, updated_at=? WHERE id=?").run(links.length, now(), moduleId);
+  }
+
+  replaceStringsBatch(moduleId, strings, { batchSize = 50_000 } = {}) {
+    this.#tx(() => {
+      if (this.#hasStringsFts) this.#stmt("DELETE FROM strings_fts WHERE module_id = ?").run(moduleId);
+      this.#stmt("DELETE FROM strings WHERE module_id = ?").run(moduleId);
+    });
+    const ins = this.#stmt(
+      "INSERT INTO strings (module_id, file_offset, rva, encoding, value) VALUES (?,?,?,?,?)",
+    );
+    const insFts = this.#hasStringsFts
+      ? this.#stmt("INSERT INTO strings_fts (rowid, module_id, string_id, value) VALUES (?,?,?,?)")
+      : null;
+
+    this.#batch(strings, batchSize, (s) => {
+      const value = typeof s === "string" ? s : text(s.value);
+      const { lastInsertRowid } = ins.run(
+        moduleId,
+        typeof s === "object" ? num(s.fileOffset ?? s.offset) : 0,
+        typeof s === "object" ? num(s.rva) : 0,
+        typeof s === "object" ? text(s.encoding || "ascii") : "ascii",
+        value,
+      );
+      if (insFts && value.length >= 3) {
+        insFts.run(lastInsertRowid, moduleId, lastInsertRowid, value);
+      }
+    });
+    this.#stmt("UPDATE modules SET string_count=?, updated_at=? WHERE id=?").run(strings.length, now(), moduleId);
+  }
+
+  replaceEdgesBatch(moduleId, edges, { batchSize = 50_000 } = {}) {
+    this.#tx(() => this.#stmt("DELETE FROM edges WHERE module_id = ?").run(moduleId));
+    const ins = this.#stmt(
+      "INSERT INTO edges (module_id, src_rva, dst_rva, kind, confidence, site_rva) VALUES (?,?,?,?,?,?)",
+    );
+    this.#batch(edges, batchSize, (e) => {
+      ins.run(
+        moduleId,
+        num(e.srcRva ?? e.fromRva),
+        num(e.dstRva ?? e.toRva),
+        text(e.kind || "call_direct"),
+        num(e.confidence, 1.0),
+        num(e.siteRva),
+      );
+    });
+  }
+
+  queryExplorerItems({ moduleId, query = "", offset = 0, limit = 150, filter = "all" } = {}) {
+    const page = clampPage(offset, limit, 150);
+    const q = cleanQuery(query);
+    const mod = this.getModuleById(moduleId);
+    const filterSql = FUNCTION_FILTERS[filter] || "";
+    const base = `FROM functions f WHERE f.module_id = ?${filterSql ? ` AND (${filterSql})` : ""}`;
+    const order = "ORDER BY f.sort_rank ASC, f.rva ASC";
+
+    const run = (where = "", args = [], cap = 0, knownTotal = null) => {
+      const sql = `${base} ${where}`;
+      const total =
+        knownTotal != null
+          ? knownTotal
+          : cap
+            ? this.#stmt(`SELECT COUNT(*) AS n FROM (SELECT 1 ${sql} LIMIT ?)`).get(moduleId, ...args, cap).n
+            : this.#stmt(`SELECT COUNT(*) AS n ${sql}`).get(moduleId, ...args).n;
+      const take = cap ? Math.max(0, Math.min(page.limit, total - page.offset)) : page.limit;
+      const rows =
+        take > 0
+          ? this.#stmt(`SELECT f.* ${sql} ${order} LIMIT ? OFFSET ?`).all(moduleId, ...args, take, page.offset)
+          : [];
+      return { total, rows };
+    };
+
+    let result = null;
+    if (!q) {
+      const knownTotal =
+        filter === "all" && mod
+          ? mod.functionCount
+          : filter === "named" && mod
+            ? mod.namedCount
+            : filter === "external" && mod
+              ? mod.externalCount
+              : null;
+      result = run("", [], 0, knownTotal);
+    } else {
+      const hexMatch = /^(?:sub_|0x)?([0-9a-f]{3,16})$/i.exec(q);
+      const rva = hexMatch ? Number.parseInt(hexMatch[1], 16) : NaN;
+      if (Number.isSafeInteger(rva)) {
+        const exactRows = this.#stmt(
+          `SELECT f.* ${base} AND f.rva = ? ORDER BY f.rva ASC LIMIT ? OFFSET ?`,
+        ).all(moduleId, rva, page.limit, page.offset);
+        if (exactRows.length > 0) {
+          result = { total: exactRows.length, rows: exactRows };
+        } else {
+          const rangeRows = this.#stmt(
+            `SELECT f.* ${base} AND f.rva BETWEEN ? AND ? ORDER BY f.rva ASC LIMIT ? OFFSET ?`,
+          ).all(moduleId, rva, rva + 0xff, page.limit, page.offset);
+          if (rangeRows.length > 0) result = { total: rangeRows.length, rows: rangeRows };
+        }
+      }
+      const likeClause = "LOWER(f.name) LIKE LOWER(?) ESCAPE '\\'";
+      let ftsExecuted = false;
+      if (!result?.total && q.length >= 3 && this.#hasFunctionsFts) {
+        const matchExpr = trigramMatch(q);
+        if (matchExpr) {
+          try {
+            const ftsSql = `FROM functions_fts ft JOIN functions f ON f.id = ft.rowid WHERE ft.functions_fts MATCH ? AND ft.module_id = ? AND f.module_id = ?${filterSql ? ` AND (${filterSql})` : ""} AND ${likeClause}`;
+            const total = this.#stmt(`SELECT COUNT(*) AS n FROM (SELECT 1 ${ftsSql} LIMIT ?)`).get(
+              matchExpr,
+              moduleId,
+              moduleId,
+              likePattern(q),
+              LIKE_CAP,
+            ).n;
+            ftsExecuted = true;
+            const rows =
+              total > 0
+                ? this.#stmt(`SELECT f.* ${ftsSql} ${order} LIMIT ? OFFSET ?`).all(
+                    matchExpr,
+                    moduleId,
+                    moduleId,
+                    likePattern(q),
+                    page.limit,
+                    page.offset,
+                  )
+                : [];
+            result = { total, rows };
+          } catch {
+            result = null;
+          }
+        }
+      }
+      if (!result && (!ftsExecuted || q.toLowerCase().startsWith("sub_"))) {
+        result = run(`AND ${likeClause}`, [likePattern(q)], LIKE_CAP);
+      }
+      if (!result) result = { total: 0, rows: [] };
+    }
+
+    return {
+      items: result.rows.map(toExplorerItem),
+      total: result.total,
+      offset: page.offset,
+      limit: page.limit,
+      hasMore: page.offset + result.rows.length < result.total,
+      coverage: this.getModuleCoverage(moduleId),
+      limitations: mod?.limitations ?? [],
+    };
+  }
+
+  searchStrings({ moduleId, query = "", offset = 0, limit = 100 } = {}) {
+    const page = clampPage(offset, limit, 100);
+    const q = cleanQuery(query);
+    const run = (where, args, cap = 0) => {
+      const sql = `FROM strings s WHERE s.module_id = ? ${where}`;
+      const total = cap
+        ? this.#stmt(`SELECT COUNT(*) AS n FROM (SELECT 1 ${sql} LIMIT ?)`).get(moduleId, ...args, cap).n
+        : this.#stmt(`SELECT COUNT(*) AS n ${sql}`).get(moduleId, ...args).n;
+      const take = cap ? Math.max(0, Math.min(page.limit, total - page.offset)) : page.limit;
+      const items =
+        take > 0
+          ? this.#stmt(`SELECT s.* ${sql} ORDER BY s.id ASC LIMIT ? OFFSET ?`).all(
+              moduleId,
+              ...args,
+              take,
+              page.offset,
+            )
+          : [];
+      return { total, items };
+    };
+
+    const likeClause = "AND LOWER(s.value) LIKE LOWER(?) ESCAPE '\\'";
+    let result = null;
+    if (q.length >= 3 && this.#hasStringsFts) {
+      const matchExpr = trigramMatch(q);
+      if (matchExpr) {
+        try {
+          const ftsSql = `FROM strings_fts ft JOIN strings s ON s.id = ft.rowid WHERE ft.strings_fts MATCH ? AND ft.module_id = ? AND s.module_id = ? ${likeClause}`;
+          const total = this.#stmt(`SELECT COUNT(*) AS n FROM (SELECT 1 ${ftsSql} LIMIT ?)`).get(
+            matchExpr,
+            moduleId,
+            moduleId,
+            likePattern(q),
+            LIKE_CAP,
+          ).n;
+          if (total > 0) {
+            const items = this.#stmt(`SELECT s.* ${ftsSql} ORDER BY s.id ASC LIMIT ? OFFSET ?`).all(
+              matchExpr,
+              moduleId,
+              moduleId,
+              likePattern(q),
+              page.limit,
+              page.offset,
+            );
+            result = { total, items };
+          }
+        } catch {
+          result = null;
+        }
+      }
+    }
+    if (!result?.total) {
+      result = q ? run(likeClause, [likePattern(q)], LIKE_CAP) : run("", [], 0);
+    }
+    return {
+      items: result.items,
+      total: result.total,
+      offset: page.offset,
+      limit: page.limit,
+      hasMore: page.offset + result.items.length < result.total,
+    };
+  }
+
+  getModuleCoverage(moduleId) {
+    const m = this.getModuleById(moduleId);
+    if (!m) return null;
+    const pctVal = m.pdataCoverage > 0 ? Math.round(m.pdataCoverage * (m.pdataCoverage <= 1 ? 100 : 1)) : 0;
+    const pctPart = pctVal > 0 ? ` · %${pctVal} .pdata` : "";
+    const packPart = m.packedLikely ? " (paketli)" : "";
+    const stageLabel = m.stageL2 === 1 ? "L2 hazır" : m.stageL1 === 1 ? "L1 hazır" : "L0 katalog";
+    return {
+      moduleId,
+      displayName: m.displayName,
+      arch: m.arch,
+      fileSize: m.fileSize,
+      stageL0: m.stageL0,
+      stageL1: m.stageL1,
+      stageL2: m.stageL2,
+      functionCount: m.functionCount,
+      namedCount: m.namedCount,
+      externalCount: m.externalCount,
+      linkCount: m.linkCount,
+      stringCount: m.stringCount,
+      pdataCoverage: m.pdataCoverage,
+      packedLikely: Boolean(m.packedLikely),
+      limitations: m.limitations,
+      stages: this.#stmt("SELECT stage, status, progress, detail FROM stage_progress WHERE module_id = ? ORDER BY stage").all(
+        moduleId,
+      ),
+      summaryText: `${stageLabel}${packPart} · ${num(m.functionCount).toLocaleString("tr-TR")} fn${pctPart}`,
+    };
+  }
+
+  getDecompileCache(cacheKey) {
+    const row = this.#stmt("SELECT * FROM decompile_cache WHERE cache_key = ?").get(text(cacheKey));
+    if (!row) return { hit: false, quarantined: false, failCount: 0, errorCode: null, code: "", meta: {} };
+    return {
+      hit: Boolean(row.code_zlib),
+      quarantined: row.quarantined === 1,
+      failCount: row.fail_count,
+      errorCode: row.error_code,
+      code: row.code_zlib ? zlib.inflateRawSync(Buffer.from(row.code_zlib)).toString("utf8") : "",
+      meta: parseJson(row.meta_json, {}),
+    };
+  }
+
+  putDecompileSuccess({
+    cacheKey,
+    moduleFingerprint = "",
+    rva = "",
+    analyzer = "ghidra",
+    analyzerVersion = "",
+    code = "",
+    meta = {},
+  }) {
+    const compressed = zlib.deflateRawSync(Buffer.from(String(code ?? ""), "utf8"));
+    this.#stmt(
+      `INSERT INTO decompile_cache
+         (cache_key, module_fingerprint, rva, analyzer, analyzer_version, code_zlib, meta_json, quarantined, fail_count, error_code, updated_at)
+       VALUES (?,?,?,?,?,?,?,0,0,NULL,?)
+       ON CONFLICT(cache_key) DO UPDATE SET
+         code_zlib=excluded.code_zlib, meta_json=excluded.meta_json,
+         quarantined=0, fail_count=0, error_code=NULL, updated_at=excluded.updated_at`,
+    ).run(
+      text(cacheKey),
+      text(moduleFingerprint),
+      text(rva),
+      text(analyzer),
+      text(analyzerVersion),
+      compressed,
+      JSON.stringify(meta ?? {}),
+      now(),
+    );
+  }
+
+  recordDecompileFailure({
+    cacheKey,
+    moduleFingerprint = "",
+    rva = "",
+    analyzer = "ghidra",
+    analyzerVersion = "",
+    errorCode = "error",
+    meta = {},
+    quarantineThreshold = 2,
+  }) {
+    const row = this.#stmt(
+      `INSERT INTO decompile_cache
+         (cache_key, module_fingerprint, rva, analyzer, analyzer_version, meta_json, quarantined, fail_count, error_code, updated_at)
+       VALUES (?,?,?,?,?,?,?,1,?,?)
+       ON CONFLICT(cache_key) DO UPDATE SET
+         fail_count=decompile_cache.fail_count + 1,
+         quarantined=(CASE WHEN decompile_cache.fail_count + 1 >= ? THEN 1 ELSE 0 END),
+         error_code=excluded.error_code, meta_json=excluded.meta_json, updated_at=excluded.updated_at
+       RETURNING fail_count, quarantined`,
+    ).get(
+      text(cacheKey),
+      text(moduleFingerprint),
+      text(rva),
+      text(analyzer),
+      text(analyzerVersion),
+      JSON.stringify(meta ?? {}),
+      flag(1 >= quarantineThreshold),
+      text(errorCode),
+      now(),
+      quarantineThreshold,
+    );
+    return { failCount: row.fail_count, quarantined: row.quarantined === 1, errorCode: text(errorCode) };
+  }
+
+  markStageL2(moduleId) {
+    this.#stmt("UPDATE modules SET stage_l2 = 1, updated_at = ? WHERE id = ?").run(now(), moduleId);
+  }
+
+  hasFunctionRva(moduleId, rva) {
+    if (moduleId == null || !Number.isFinite(Number(rva))) return false;
+    return Boolean(
+      this.#stmt("SELECT 1 AS ok FROM functions WHERE module_id = ? AND rva = ? LIMIT 1").get(
+        moduleId,
+        Number(rva),
+      ),
+    );
+  }
+
+  hasEdgeBetween(moduleId, a, b) {
+    if (moduleId == null || !a || !b) return false;
+    const resolveRva = (tok) => {
+      const s = String(tok).trim();
+      const hexM = /^(?:0x|sub_)([0-9a-f]{3,16})$/i.exec(s);
+      if (hexM) return Number.parseInt(hexM[1], 16);
+      const row = this.#stmt("SELECT rva FROM functions WHERE module_id = ? AND LOWER(name) = LOWER(?) LIMIT 1").get(
+        moduleId,
+        s,
+      );
+      return row ? row.rva : null;
+    };
+    const rvaA = resolveRva(a);
+    const rvaB = resolveRva(b);
+    if (rvaA == null || rvaB == null) return false;
+    return Boolean(
+      this.#stmt("SELECT 1 AS ok FROM edges WHERE module_id = ? AND src_rva = ? AND dst_rva = ? LIMIT 1").get(
+        moduleId,
+        rvaA,
+        rvaB,
+      ),
+    );
+  }
+
+  searchLinks(moduleId, query = "", limit = 100) {
+    const q = cleanQuery(query);
+    const safeLimit = Math.min(500, Math.max(1, num(limit, 100)));
+    if (!q) {
+      return this.#stmt(
+        "SELECT direction, target_module AS targetModule, symbol_name AS symbolName, ordinal, rva, kind, confidence FROM links WHERE module_id = ? LIMIT ?",
+      ).all(moduleId, safeLimit);
+    }
+    const pat = likePattern(q);
+    return this.#stmt(
+      `SELECT direction, target_module AS targetModule, symbol_name AS symbolName, ordinal, rva, kind, confidence
+         FROM links
+        WHERE module_id = ? AND (LOWER(symbol_name) LIKE LOWER(?) ESCAPE '\\' OR LOWER(COALESCE(target_module,'')) LIKE LOWER(?) ESCAPE '\\')
+        LIMIT ?`,
+    ).all(moduleId, pat, pat, safeLimit);
+  }
+
+  getStringXrefCallers(moduleId, stringRvas = [], limit = 5000) {
+    const rvas = [...new Set((stringRvas || []).map((v) => Number(v)).filter(Number.isFinite))].slice(0, 400);
+    if (rvas.length === 0) return [];
+    const safeLimit = Math.min(10_000, Math.max(1, num(limit, 5000)));
+    const placeholders = rvas.map(() => "?").join(",");
+    const rows = this.#db
+      .prepare(
+        `SELECT e.src_rva AS srcRva, e.dst_rva AS strRva,
+                COALESCE(f.name, '') AS fnName,
+                (SELECT COUNT(*) FROM edges e2 WHERE e2.module_id = e.module_id AND e2.src_rva = e.src_rva AND e2.kind = 'string_xref') AS fnStringRefCount
+           FROM edges e
+           LEFT JOIN functions f ON f.module_id = e.module_id AND f.rva = e.src_rva
+          WHERE e.module_id = ? AND e.kind = 'string_xref' AND e.dst_rva IN (${placeholders})
+          LIMIT ?`,
+      )
+      .all(moduleId, ...rvas, safeLimit);
+    return rows;
+  }
+
+  getNeighbors2Hop(moduleId, seedRvas = [], { maxHops = 2, maxNodes = 500 } = {}) {
+    const seeds = [...new Set((seedRvas || []).map((v) => Number(v)).filter(Number.isFinite))];
+    if (seeds.length === 0) return [];
+    const visited = new Set(seeds);
+    let frontier = seeds;
+    const results = [];
+    const outStmt = this.#stmt(
+      "SELECT dst_rva AS neighbor, kind FROM edges WHERE module_id = ? AND src_rva = ? AND kind = 'call_direct' LIMIT 40",
+    );
+    const inStmt = this.#stmt(
+      "SELECT src_rva AS neighbor, kind FROM edges WHERE module_id = ? AND dst_rva = ? AND kind = 'call_direct' LIMIT 40",
+    );
+    const inDegStmt = this.#stmt(
+      "SELECT COUNT(*) AS n FROM edges WHERE module_id = ? AND dst_rva = ? AND kind = 'call_direct'",
+    );
+    const fnNameStmt = this.#stmt("SELECT name FROM functions WHERE module_id = ? AND rva = ? LIMIT 1");
+
+    for (let hop = 1; hop <= Math.min(3, maxHops) && frontier.length > 0 && results.length < maxNodes; hop++) {
+      const nextFrontier = [];
+      for (const cur of frontier) {
+        if (results.length >= maxNodes) break;
+        const adj = [...outStmt.all(moduleId, cur), ...inStmt.all(moduleId, cur)];
+        for (const row of adj) {
+          const nb = row.neighbor;
+          if (visited.has(nb)) continue;
+          visited.add(nb);
+          const inDegree = inDegStmt.get(moduleId, nb)?.n ?? 0;
+          const fnRow = fnNameStmt.get(moduleId, nb);
+          results.push({
+            rva: nb,
+            name: fnRow?.name || `sub_${(nb >>> 0).toString(16)}`,
+            hops: hop,
+            viaRva: cur,
+            inDegree,
+            kind: row.kind,
+          });
+          nextFrontier.push(nb);
+          if (results.length >= maxNodes) break;
+        }
+      }
+      frontier = nextFrontier;
+    }
+    return results;
+  }
+
+  close() {
+    this.#statements.clear();
+    try {
+      this.#db.close();
+    } catch {
+      // already closed
+    }
+  }
+}

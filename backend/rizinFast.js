@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { spawn, execFile } from "node:child_process";
 import { WORKSPACE_DIR } from "../config/defaults.js";
+import { spawnGuardedProcess } from "./workerGuard.js";
 
 const RIZIN_EXE = process.platform === "win32" ? "rizin.exe" : "rizin";
 const RIZIN_TOOL_ROOT = "C:\\Tools\\rizin";
@@ -68,64 +68,14 @@ export function hashFileQuick(filePath) {
   }
 }
 
-function killProcessTree(child) {
-  if (!child || !child.pid) return;
-  if (process.platform === "win32") {
-    execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
-  } else {
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // Process already exited.
-    }
-  }
-}
-
-function runRizin(bin, args, { timeoutMs, signal = null } = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, {
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    let timedOut = false;
-    let aborted = false;
-    let timer = null;
-
-    const onAbort = () => {
-      aborted = true;
-      killProcessTree(child);
-    };
-
-    const finish = (fn, value) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      if (signal) signal.removeEventListener("abort", onAbort);
-      fn(value);
-    };
-
-    timer = setTimeout(() => {
-      timedOut = true;
-      killProcessTree(child);
-    }, timeoutMs);
-
-    if (signal) signal.addEventListener("abort", onAbort, { once: true });
-
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      if (stdout.length < MAX_STDOUT_BYTES) stdout += chunk;
-    });
-    child.stderr.on("data", (chunk) => {
-      if (stderr.length < 16 * 1024) stderr += chunk;
-    });
-
-    child.on("error", (err) => finish(reject, err));
-    child.on("close", (code) => finish(resolve, { code, stdout, stderr, timedOut, aborted }));
+async function runRizin(bin, args, { timeoutMs = 45_000, signal = null, memoryLimitMb = 4096 } = {}) {
+  return await spawnGuardedProcess(bin, args, {
+    timeoutMs,
+    signal,
+    memoryLimitMb,
+    maxStdoutBytes: MAX_STDOUT_BYTES,
+    maxStderrBytes: 16 * 1024,
+    useJobObject: true,
   });
 }
 
@@ -210,13 +160,14 @@ export async function analyzeWithRizin({
   }
 
   safeProgress(onProgress, "Rizin ile hızlı fonksiyon analizi yapılıyor (2–10 sn)...");
-  const { code, stdout, stderr, timedOut, aborted } = await runRizin(
+  const { code, stdout, stderr, timedOut, aborted, oomSuspected } = await runRizin(
     bin,
     ["-q", "-2", "-e", "scr.color=0", "-e", "bin.relocs.apply=true", "-c", "aa;aac;aflj", resolvedBinary],
     { timeoutMs, signal },
   );
 
   if (aborted) throw createAbortError();
+  if (oomSuspected) throw new Error("Rizin analizi bellek tavanını (4 GB) aştı.");
   if (timedOut) throw new Error(`Rizin analizi zaman aşımına uğradı (${Math.round(timeoutMs / 1000)} sn).`);
 
   const rawList = parseRizinJsonArray(stdout);

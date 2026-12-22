@@ -28,6 +28,9 @@ import {
 import { extractViewRows, unwrapReaData } from "./targetResolver.js";
 import { extractZipEntryToFile, readZipEntryBuffer } from "./zipLite.js";
 import { auditTextClaims, formatClaimAudit } from "./claimVerifier.js";
+import { hybridRetrieve } from "./hybridRetrieval.js";
+import { formatFiveGateReport, runFiveEvidenceGates } from "./evidenceGates.js";
+import { AgentBudgetTracker, formatPaginatedToolResult, maskOldObservations } from "./contextGuard.js";
 import { resolveModelProfiles } from "./modelProfiles.js";
 import { isStrataSettings } from "./modelIdentity.js";
 import { WORKSPACE_DIR } from "../config/defaults.js";
@@ -796,6 +799,24 @@ export function getToolsForTarget(activeTarget) {
   const nativeTools = [];
   if (activeTarget.il2cppIndex?.ok) {
     nativeTools.push(...getIl2CppToolDefs(false));
+  }
+  if (activeTarget.indexModuleId) {
+    nativeTools.push({
+      type: "function",
+      function: {
+        name: "hybrid_search",
+        description:
+          "Büyük binary indeksinde RRF + IDF string XREF + hub cezalı 2-hop çağrı grafiğiyle en alakalı fonksiyon adaylarını bulur.",
+        parameters: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "Özellik, kavram, hata mesajı veya sembol sorgusu" },
+            limit: { type: "integer", default: 20 },
+          },
+          required: ["query"],
+        },
+      },
+    });
   }
   nativeTools.push(
     {
@@ -1676,8 +1697,43 @@ export class AgentOrchestrator {
     if (target.kind === "native") {
       const useLocalNative = target.reaBinaryOpen === false || (!target.openInfo && (target.peInfo || target.rizinReady));
 
+      if (toolName === "hybrid_search" && target.indexModuleId && this.targets?.binaryIndexStore) {
+        const res = await hybridRetrieve({
+          indexStore: this.targets.binaryIndexStore,
+          moduleId: target.indexModuleId,
+          query: args.query || "",
+          limit: Math.min(40, Math.max(5, Number(args.limit) || 20)),
+        });
+        return formatPaginatedToolResult({
+          toolName: "hybrid_search",
+          items: res.candidates,
+          total: res.totalCandidates,
+          offset: 0,
+          limit: Math.min(40, Math.max(5, Number(args.limit) || 20)),
+          coverage: res.coverage,
+          limitations: res.limitations,
+        });
+      }
+
       if (toolName === "search_functions") {
         if (useLocalNative) {
+          if (target.indexModuleId && this.targets?.binaryIndexStore) {
+            const paged = this.targets.binaryIndexStore.queryExplorerItems({
+              moduleId: target.indexModuleId,
+              query: String(args.pattern || ""),
+              offset: Math.max(0, Number(args.offset) || 0),
+              limit: 40,
+            });
+            return formatPaginatedToolResult({
+              toolName: "search_functions",
+              items: paged.items,
+              total: paged.total,
+              offset: paged.offset,
+              limit: paged.limit,
+              coverage: paged.coverage,
+              limitations: paged.limitations,
+            });
+          }
           const needle = String(args.pattern || "").toLowerCase();
           const pool = target.procedures?.length
             ? target.procedures
@@ -2007,9 +2063,29 @@ export class AgentOrchestrator {
     });
 
     const markdown = formatClaimAudit(audit);
-    if (!markdown) return answer;
-    emit("token", markdown);
-    return `${answer}${markdown}`;
+    let gateMarkdown = "";
+    const activeTarget = this.targets?.activeTarget;
+    if (activeTarget?.indexModuleId && this.targets?.binaryIndexStore) {
+      try {
+        const gateReport = runFiveEvidenceGates({
+          text: answer,
+          corpus,
+          indexStore: this.targets.binaryIndexStore,
+          moduleId: activeTarget.indexModuleId,
+          coverage: activeTarget.coverage || null,
+          limitations: activeTarget.limitations || [],
+        });
+        if (!gateReport.passed) {
+          gateMarkdown = `\n\n${formatFiveGateReport(gateReport)}`;
+        }
+      } catch {
+        // ignore gate errors
+      }
+    }
+    const suffix = `${markdown || ""}${gateMarkdown}`;
+    if (!suffix) return answer;
+    emit("token", suffix);
+    return `${answer}${suffix}`;
   }
 
   async runResearchTurn({
@@ -2217,6 +2293,7 @@ export class AgentOrchestrator {
     const executedCache = new Map(); // canonicalKey -> compact output
     const consecutiveFailures = new Map(); // toolName -> count
     const blockedTools = new Set();
+    const budgetTracker = new AgentBudgetTracker({ maxSteps, maxDurationMs: maxWallMs, maxConsecutiveEmpty: 3 });
 
     for (let step = 0; step < maxSteps; step++) {
       if (signal?.aborted) throw new Error("İşlem kullanıcı tarafından durduruldu.");
@@ -2225,11 +2302,12 @@ export class AgentOrchestrator {
         break;
       }
 
+      const maskedMessages = maskOldObservations(messages, { keepRecentTurns: 3 });
       const turnResult = await this._callModelStream({
         baseUrl,
         modelId,
         settings,
-        messages,
+        messages: maskedMessages,
         tools,
         signal,
         emit,
@@ -2238,6 +2316,7 @@ export class AgentOrchestrator {
             ? 0.15
             : this._modelTemperature(settings, "explainer"),
       });
+      void budgetTracker;
 
       const assistantContent = turnResult.content;
       const toolCalls = turnResult.toolCalls;
