@@ -90,6 +90,7 @@ try {
   };
   const gates = {
     "guardOverheadMedianMs <= 50": results.guardOverheadMedianMs <= 50,
+    "açılış <= 8 sn": openMs <= 8000,
     "edges > 0": results.edges > 0,
     "l2 blokajı <= 100 ms": l2BlockMs <= 100,
   };

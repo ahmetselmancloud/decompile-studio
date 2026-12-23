@@ -2,8 +2,8 @@
 // Yalnızca bu modülün başlattığı alt analiz süreçlerini (Ghidra, Rizin vb.) sınırlar ve sonlandırır.
 
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,19 +17,41 @@ const OOM_TEXT = "OutOfMemoryError";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CORE_EXE = "rea-core.exe";
 
-/** Paketli uygulamada resources/bin, geliştirmede cargo release çıktısı. Yoksa null. */
-export function resolveReaCore() {
-  const candidates = process.env.REA_CORE_PATH
-    ? [process.env.REA_CORE_PATH]
-    : [
-        process.resourcesPath && path.join(process.resourcesPath, "bin", CORE_EXE),
-        path.join(ROOT, "native", "rea-core", "target", "release", CORE_EXE),
-      ];
-  return candidates.find((p) => p && existsSync(p)) || null;
-}
+const CORE_MANIFEST = "rea-core.sha256";
 
 export const REA_CORE_MISSING =
   "rea-core.exe bulunamadı; analiz süreci korumasız başlatılmadı. Geliştirmede `npm run build:core` çalıştırın.";
+export const REA_CORE_TAMPERED =
+  "rea-core.exe, paketle gelen SHA-256 özetiyle eşleşmiyor; çalıştırılmadı. Uygulamayı yeniden kurun.";
+
+/** Paketleme betiğinin yazdığı `<sha256>  rea-core.exe` satırını dosyanın kendisiyle karşılaştırır. */
+export function matchesManifest(exePath) {
+  try {
+    const expected = readFileSync(path.join(path.dirname(exePath), CORE_MANIFEST), "utf8").trim().split(/\s+/)[0];
+    return createHash("sha256").update(readFileSync(exePath)).digest("hex") === expected.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+let packagedCore = null;
+
+/**
+ * Kullanılacak rea-core.exe ve yoksa nedeni. Paketli uygulamada yalnızca özeti doğrulanmış
+ * resources/bin kopyası kabul edilir; REA_CORE_PATH geliştirme ve test içindir.
+ */
+export function locateReaCore({ resourcesPath = process.resourcesPath, packaged = Boolean(resourcesPath) && !process.defaultApp } = {}) {
+  if (packaged) {
+    const exe = path.join(resourcesPath, "bin", CORE_EXE);
+    if (!existsSync(exe)) return { path: null, error: REA_CORE_MISSING };
+    if (packagedCore?.exe !== exe) packagedCore = { exe, ok: matchesManifest(exe) };
+    return packagedCore.ok ? { path: exe, error: null } : { path: null, error: REA_CORE_TAMPERED };
+  }
+  const exe = process.env.REA_CORE_PATH || path.join(ROOT, "native", "rea-core", "target", "release", CORE_EXE);
+  return existsSync(exe) ? { path: exe, error: null } : { path: null, error: REA_CORE_MISSING };
+}
+
+export const resolveReaCore = () => locateReaCore().path;
 
 export function computeDynamicHeapGb(binarySizeBytes, totalRamBytes = os.totalmem()) {
   let tier = 24;
@@ -48,7 +70,7 @@ function quoteWindowsArg(value) {
 }
 
 // Ham komut satırı kullanılır: rea-core `--` sonrasını çocuğa aynen geçirir, tırnaklar iki kez çözülmez.
-function createGuardLaunch(core, command, args, { memoryLimitMb, timeoutMs, windowsVerbatimArguments }) {
+function createGuardLaunch(core, command, args, { memoryLimitMb, timeoutMs, windowsVerbatimArguments, onStdin }) {
   const nonce = randomUUID();
   const childLine = [quoteWindowsArg(command), ...(windowsVerbatimArguments ? args : args.map(quoteWindowsArg))];
   return {
@@ -62,6 +84,7 @@ function createGuardLaunch(core, command, args, { memoryLimitMb, timeoutMs, wind
       String(Math.max(0, Math.trunc(timeoutMs))),
       "--nonce",
       nonce,
+      ...(onStdin ? ["--stdin"] : []),
       "--",
       ...childLine,
     ],
@@ -92,6 +115,7 @@ export async function spawnGuardedProcess(command, args = [], opts = {}) {
     maxStderrBytes = 256 * 1024,
     useJobObject = true,
     onStdout = null,
+    onStdin = null,
   } = opts;
 
   const started = Date.now();
@@ -110,10 +134,10 @@ export async function spawnGuardedProcess(command, args = [], opts = {}) {
 
   let launch = null;
   if (useJobObject && process.platform === "win32") {
-    const core = resolveReaCore();
-    if (core) launch = createGuardLaunch(core, command, args, { memoryLimitMb, timeoutMs, windowsVerbatimArguments });
+    const { path: core, error } = locateReaCore();
+    if (core) launch = createGuardLaunch(core, command, args, { memoryLimitMb, timeoutMs, windowsVerbatimArguments, onStdin });
     else if (process.env.REA_ALLOW_UNSAFE_DIRECT_GUARD !== "1") {
-      return result({ stderr: REA_CORE_MISSING, guardMode: "blocked" });
+      return result({ stderr: error, guardMode: "blocked" });
     }
   }
 
@@ -165,13 +189,17 @@ export async function spawnGuardedProcess(command, args = [], opts = {}) {
         windowsHide: true,
         windowsVerbatimArguments: launch ? true : windowsVerbatimArguments,
         ...(launch ? { argv0: launch.argv0 } : {}),
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [onStdin ? "pipe" : "ignore", "pipe", "pipe"],
       });
     } catch (error) {
       finish(-1, error);
       return;
     }
 
+    if (onStdin) {
+      child.stdin.on("error", () => {}); // süreç öldüyse "close" zaten bildirir
+      onStdin(child.stdin);
+    }
     child.stdout.on("data", (chunk) => {
       if (onStdout) {
         onStdout(chunk);

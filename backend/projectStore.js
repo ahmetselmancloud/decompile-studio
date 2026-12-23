@@ -1,17 +1,20 @@
 // REA Studio — kalıcı proje deposu.
 //
 // Kanıt, iddia, kod artifact'i, sohbet ve aktivite kayıtlarını tek bir SQLite
-// dosyasında tutar. Electron 35'in gömülü Node 22.16 sürümünde `node:sqlite`
-// ve FTS5 doğrulandı; ek native modül gerekmez.
+// dosyasında (project.db) tutar. Kullanıcı verisidir: her yazma diske zorlanır, günde bir
+// yedek alınır. `node:sqlite` ve FTS5 Electron 45'in gömülü Node 24 sürümünde hazır gelir.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { WORKSPACE_DIR } from "../config/defaults.js";
+import { isCorruptError, isIntact, moveDb, vacuumInto, wasClosedUncleanly } from "./sqliteFiles.js";
 
 const SCHEMA_VERSION = 4;
-export const DEFAULT_DB_PATH = path.join(WORKSPACE_DIR, "studio.db");
+export const DEFAULT_DB_PATH = path.join(WORKSPACE_DIR, "project.db");
+const LEGACY_DB_NAME = "studio.db"; // v1.6 öncesi
+const BACKUP_COUNT = 5;
 export const EVIDENCE_KINDS = Object.freeze([
   "code",
   "web",
@@ -283,16 +286,57 @@ function toFtsQuery(query) {
 }
 
 export class ProjectStore {
-  constructor({ dbPath = DEFAULT_DB_PATH } = {}) {
+  /** `recovery`: hasarlı dosya bulunduysa ne yapıldığı; arayüz bunu kullanıcıya gösterir. */
+  recovery = null;
+
+  constructor({ dbPath = DEFAULT_DB_PATH, managed = dbPath === DEFAULT_DB_PATH } = {}) {
     this.dbPath = dbPath;
     if (dbPath !== ":memory:") {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
+    if (managed) this._prepareFile();
     this.db = new DatabaseSync(dbPath);
     this.db.exec("PRAGMA journal_mode = WAL");
+    this.db.exec("PRAGMA synchronous = FULL");
     this.db.exec("PRAGMA foreign_keys = ON");
     this.db.exec("PRAGMA busy_timeout = 5000");
     this._migrate();
+  }
+
+  /** Eski studio.db'yi kopyalar, çökme sonrası bütünlüğü denetler ve günlük yedeği alır. */
+  _prepareFile() {
+    const dir = path.dirname(this.dbPath);
+    const legacy = path.join(dir, LEGACY_DB_NAME);
+    if (!fs.existsSync(this.dbPath)) {
+      if (!fs.existsSync(legacy)) return;
+      vacuumInto(legacy, this.dbPath); // eski dosya olduğu gibi kalır
+    }
+    const backupDir = path.join(dir, "backups");
+    fs.mkdirSync(backupDir, { recursive: true });
+    if (wasClosedUncleanly(this.dbPath) && !isIntact(this.dbPath)) return this._recover(backupDir);
+    const today = path.join(backupDir, `project-${nowIso().slice(0, 10)}.db`);
+    if (fs.existsSync(today)) return;
+    try {
+      vacuumInto(this.dbPath, today);
+    } catch (err) {
+      if (isCorruptError(err)) return this._recover(backupDir);
+      console.error("[KALICILIK] Günlük yedek alınamadı:", err);
+      return;
+    }
+    for (const name of this._backups(backupDir).slice(BACKUP_COUNT)) fs.rmSync(path.join(backupDir, name));
+  }
+
+  _backups(backupDir) {
+    return fs.readdirSync(backupDir).filter((n) => /^project-\d{4}-\d\d-\d\d\.db$/.test(n)).sort().reverse();
+  }
+
+  /** Hasarlı dosya silinmez, kenara taşınır; son sağlam yedek yerine konur. */
+  _recover(backupDir) {
+    const damagedPath = `${this.dbPath}.damaged-${Date.now()}`;
+    moveDb(this.dbPath, damagedPath);
+    const backup = this._backups(backupDir).find((name) => isIntact(path.join(backupDir, name)));
+    if (backup) fs.copyFileSync(path.join(backupDir, backup), this.dbPath);
+    this.recovery = { damagedPath, restoredFrom: backup ? path.join(backupDir, backup) : null };
   }
 
   _migrate() {

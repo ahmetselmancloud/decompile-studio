@@ -1,50 +1,23 @@
-const api = window.reaStudio;
-
-const state = {
-  settings: null,
-  models: [],
-  activeTarget: null,
-  adbPackages: [],
-  chatHistory: [],
-  isGenerating: false,
-  codeItems: [],
-  basketIds: [],
-  activeCodeTab: "extracted",
-  selectedCodeId: null,
-  evidenceItems: [],
-  claims: [],
-  observationSchema: [],
-  observationRows: [],
-  questions: [],
-  conflicts: [],
-  explorerShown: 250,
-  taskMode: true,
-  codeListLimit: 100,
-  threads: [],
-  activeThreadId: null,
-  lastActivitySummary: "",
-  appVersion: "",
-  modelLabel: "Yerel Model",
-  modelShortLabel: "Yerel Model",
-};
+import { escapeHtml, assetUrl, renderMarkdown } from "./lib/html.js";
+import { api, revealExport } from "./lib/ipc.js";
+import { CLAIM_STATUS_LABELS, EVIDENCE_KIND_LABELS, formatEvidenceDate } from "./lib/labels.js";
+import {
+  applyEvidenceState,
+  applyObservationState,
+  applyQuestionState,
+  setState,
+  state,
+  subscribe,
+} from "./store.js";
+import { initAdbTab } from "./tabs/adb.js";
+import { initConflictsTab } from "./tabs/conflicts.js";
+import { initObservationsTab } from "./tabs/observations.js";
+import { initQuestionsTab } from "./tabs/questions.js";
+import { initTimelineTab } from "./tabs/timeline.js";
 
 const TASK_MODE_KEY = "rea.taskMode";
 
 const EXPLORER_PAGE = 250;
-
-const EVIDENCE_KIND_LABELS = {
-  code: "Kod",
-  web: "Web",
-  screenshot: "Ekran",
-  observation: "Gözlem",
-  manual: "Manuel",
-};
-
-const CLAIM_STATUS_LABELS = {
-  verified: "Doğrulandı",
-  unverified: "Doğrulanamadı",
-  conflict: "Çelişki",
-};
 
 // Elements
 const els = {
@@ -65,14 +38,6 @@ const els = {
   runningAppsContainer: document.getElementById("runningAppsContainer"),
   runningAppsList: document.getElementById("runningAppsList"),
 
-  btnScanDevices: document.getElementById("btnScanDevices"),
-  btnAdbScreenshot: document.getElementById("btnAdbScreenshot"),
-  adbDeviceSelect: document.getElementById("adbDeviceSelect"),
-  btnForegroundApp: document.getElementById("btnForegroundApp"),
-  adbScopeSelect: document.getElementById("adbScopeSelect"),
-  btnLoadPackages: document.getElementById("btnLoadPackages"),
-  adbFilterInput: document.getElementById("adbFilterInput"),
-  adbPackagesList: document.getElementById("adbPackagesList"),
 
   activeTargetName: document.getElementById("activeTargetName"),
   activeTargetMeta: document.getElementById("activeTargetMeta"),
@@ -95,24 +60,8 @@ const els = {
   extractedCount: document.getElementById("extractedCount"),
   basketCount: document.getElementById("basketCount"),
   evidenceCount: document.getElementById("evidenceCount"),
-  observationCount: document.getElementById("observationCount"),
   observationPanel: document.getElementById("observationPanel"),
-  observationSchemaInput: document.getElementById("observationSchemaInput"),
-  btnSaveObservationSchema: document.getElementById("btnSaveObservationSchema"),
-  observationSchemaError: document.getElementById("observationSchemaError"),
-  observationValuesForm: document.getElementById("observationValuesForm"),
-  observationValueInputs: document.getElementById("observationValueInputs"),
-  observationEvidenceSelect: document.getElementById("observationEvidenceSelect"),
-  observationRowCount: document.getElementById("observationRowCount"),
-  observationRows: document.getElementById("observationRows"),
-  btnExportObservationsCsv: document.getElementById("btnExportObservationsCsv"),
-  btnExportObservationsMd: document.getElementById("btnExportObservationsMd"),
-  questionCount: document.getElementById("questionCount"),
   questionPanel: document.getElementById("questionPanel"),
-  questionAddInput: document.getElementById("questionAddInput"),
-  btnQuestionAdd: document.getElementById("btnQuestionAdd"),
-  btnSeedQuestions: document.getElementById("btnSeedQuestions"),
-  questionsList: document.getElementById("questionsList"),
   codeItemsList: document.getElementById("codeItemsList"),
   codeViewer: document.querySelector(".code-viewer"),
   evidencePanel: document.getElementById("evidencePanel"),
@@ -141,11 +90,6 @@ const els = {
   claimsList: document.getElementById("claimsList"),
   evidenceListCount: document.getElementById("evidenceListCount"),
   claimListCount: document.getElementById("claimListCount"),
-  conflictsWrap: document.getElementById("conflictsWrap"),
-  conflictsList: document.getElementById("conflictsList"),
-  conflictCount: document.getElementById("conflictCount"),
-  timelineCount: document.getElementById("timelineCount"),
-  timelineList: document.getElementById("timelineList"),
   btnExportBasket: document.getElementById("btnExportBasket"),
   viewerTitle: document.getElementById("viewerTitle"),
   viewerSource: document.getElementById("viewerSource"),
@@ -573,255 +517,6 @@ function syncCodeTabVisibility() {
   if (els.btnExportBasket) els.btnExportBasket.classList.toggle("hidden", panelMode);
 }
 
-function applyEvidenceState(evidenceState) {
-  if (!evidenceState) return;
-  state.evidenceItems = Array.isArray(evidenceState.evidence) ? evidenceState.evidence : [];
-  state.claims = Array.isArray(evidenceState.claims) ? evidenceState.claims : [];
-  state.conflicts = Array.isArray(evidenceState.conflicts) ? evidenceState.conflicts : [];
-  renderEvidencePanel();
-  renderObservationPanel();
-  renderQuestions();
-}
-
-function applyObservationState(observationState) {
-  if (!observationState) return;
-  state.observationSchema = Array.isArray(observationState.schema) ? observationState.schema : [];
-  state.observationRows = Array.isArray(observationState.rows) ? observationState.rows : [];
-  renderObservationPanel();
-}
-
-function renderObservationPanel() {
-  if (!els.observationRows) return;
-  const schema = state.observationSchema;
-  const rows = state.observationRows;
-  if (els.observationCount) els.observationCount.textContent = String(rows.length);
-  if (els.observationRowCount) els.observationRowCount.textContent = String(rows.length);
-
-  if (els.observationSchemaInput && document.activeElement !== els.observationSchemaInput) {
-    els.observationSchemaInput.value = schema.map((col) => col.label).join(", ");
-  }
-
-  // Yeni satır formu: sütun girdileri + bağlı kanıt seçimi.
-  if (els.observationValueInputs) {
-    els.observationValueInputs.innerHTML = schema.length
-      ? schema
-          .map(
-            (col) => `<input class="text-input" type="text" data-obs-col="${escapeHtml(col.key)}" placeholder="${escapeHtml(
-              col.label,
-            )}" />`,
-          )
-          .join("")
-      : `<div class="empty-note">Önce sütunları tanımla.</div>`;
-  }
-  if (els.observationEvidenceSelect) {
-    const candidates = state.evidenceItems.filter((ev) => ["screenshot", "observation"].includes(ev.kind));
-    const previous = els.observationEvidenceSelect.value;
-    els.observationEvidenceSelect.innerHTML =
-      `<option value="">Bağlı kanıt yok</option>` +
-      candidates
-        .map(
-          (ev) =>
-            `<option value="${escapeHtml(ev.id)}">${escapeHtml(
-              `[${ev.kind === "screenshot" ? "Ekran" : "Gözlem"}] ${ev.title}`,
-            )}</option>`,
-        )
-        .join("");
-    if ([...els.observationEvidenceSelect.options].some((opt) => opt.value === previous)) {
-      els.observationEvidenceSelect.value = previous;
-    }
-  }
-
-  els.observationRows.innerHTML = rows.length
-    ? rows
-        .map((row) => {
-          const linked = state.evidenceItems.find((ev) => ev.id === row.evidenceId);
-          const cells = schema
-            .map(
-              (col) =>
-                `<div class="observation-cell"><span class="observation-cell-key">${escapeHtml(col.label)}</span><span class="observation-cell-value">${escapeHtml(
-                  row.values?.[col.key] || "—",
-                )}</span></div>`,
-            )
-            .join("");
-          const evidenceNote = linked
-            ? `<div class="observation-evidence">Kanıt: ${escapeHtml(linked.title)}</div>`
-            : "";
-          return `
-            <article class="observation-row">
-              <div class="observation-row-head">
-                <span class="observation-row-no">#${escapeHtml(String(row.rowIndex))}</span>
-                <button class="btn btn-ghost btn-xs observation-delete" type="button" data-obs-delete="${escapeHtml(
-                  row.id,
-                )}" title="Satırı sil">Sil</button>
-              </div>
-              <div class="observation-cells">${cells}</div>
-              ${evidenceNote}
-            </article>`;
-        })
-        .join("")
-    : `<div class="empty-note">Henüz gözlem yok. Sütunları tanımla, ekran görüntüsü kanıtını bağla ve satır ekle.</div>`;
-}
-
-const QUESTION_STATUS_LABELS = {
-  open: "Açık",
-  answered: "Cevaplandı",
-  blocked: "Engellendi",
-};
-
-function applyQuestionState(questionState) {
-  if (!questionState) return;
-  state.questions = Array.isArray(questionState.questions) ? questionState.questions : [];
-  renderQuestions();
-}
-
-function renderQuestions() {
-  if (!els.questionsList) return;
-  const questions = state.questions;
-  if (els.questionCount) els.questionCount.textContent = String(questions.length);
-
-  if (questions.length === 0) {
-    els.questionsList.innerHTML = `<div class="empty-note">Henüz soru yok. “Şablon (10)” ile oyun-bağımsız araştırma sorularını ekle.</div>`;
-    return;
-  }
-
-  const statusOptions = (current) =>
-    Object.entries(QUESTION_STATUS_LABELS)
-      .map(([key, label]) => `<option value="${key}" ${current === key ? "selected" : ""}>${label}</option>`)
-      .join("");
-
-  els.questionsList.innerHTML = questions
-    .map((question) => {
-      const status = QUESTION_STATUS_LABELS[question.status] || question.status || "Açık";
-      const linkedClaim = state.claims.find((claim) => claim.id === question.claimId);
-      const claimNote = linkedClaim
-        ? `<div class="question-claim">Bağlı iddia: ${escapeHtml(linkedClaim.statement.slice(0, 120))}</div>`
-        : "";
-      return `
-        <article class="question-item status-${escapeHtml(question.status || "open")}">
-          <div class="question-head">
-            <span class="question-position">#${escapeHtml(String(question.position))}</span>
-            <span class="question-status status-${escapeHtml(question.status || "open")}">${escapeHtml(status)}</span>
-          </div>
-          <div class="question-text">${escapeHtml(question.text)}</div>
-          <div class="question-controls">
-            <select class="select-input question-select" data-question-status="${escapeHtml(question.id)}" aria-label="Soru durumu">${statusOptions(
-              question.status,
-            )}</select>
-            <select class="select-input question-select" data-question-claim="${escapeHtml(question.id)}" aria-label="İddiaya bağla">
-              <option value="">İddiaya bağlama</option>
-              ${state.claims
-                .map(
-                  (claim) =>
-                    `<option value="${escapeHtml(claim.id)}" ${question.claimId === claim.id ? "selected" : ""}>${escapeHtml(
-                      claim.statement.slice(0, 60),
-                    )}</option>`,
-                )
-                .join("")}
-            </select>
-            <button class="btn btn-ghost btn-xs" type="button" data-question-delete="${escapeHtml(question.id)}">Sil</button>
-          </div>
-          ${claimNote}
-        </article>`;
-    })
-    .join("");
-}
-
-function formatEvidenceDate(value) {
-  if (!value) return "tarih yok";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString("tr-TR");
-}
-
-// Aynı konuya sahip iddialar (örn. SSS %10 + ekran %12) yan yana gösterilir;
-// kullanıcı isterse grubu çelişki olarak işaretler.
-function renderConflicts() {
-  if (!els.conflictsList) return;
-  const conflicts = state.conflicts;
-  if (els.conflictsWrap) els.conflictsWrap.classList.toggle("hidden", conflicts.length === 0);
-  if (els.conflictCount) els.conflictCount.textContent = String(conflicts.length);
-
-  els.conflictsList.innerHTML = conflicts
-    .map((group) => {
-      const cards = group.claims
-        .map((claim) => {
-          const claimEvidence = group.evidence.filter((ev) => (claim.evidenceIds || []).includes(ev.id));
-          const sources = claimEvidence.length
-            ? claimEvidence
-                .map((ev) => `<div class="conflict-source">${escapeHtml(ev.title)} · ${escapeHtml(formatEvidenceDate(ev.capturedAt))}</div>`)
-                .join("")
-            : `<div class="conflict-source muted">Kaynak yok</div>`;
-          const value = claim.value ? `${claim.value}${claim.unit ? ` ${claim.unit}` : ""}` : "—";
-          return `
-            <div class="conflict-claim status-${escapeHtml(claim.status || "unverified")}">
-              <div class="conflict-value">Değer: ${escapeHtml(value)}</div>
-              <div class="conflict-statement">${escapeHtml(claim.statement)}</div>
-              ${sources}
-              <span class="claim-status status-${escapeHtml(claim.status || "unverified")}">${escapeHtml(
-                CLAIM_STATUS_LABELS[claim.status] || claim.status || "Doğrulanamadı",
-              )}</span>
-            </div>`;
-        })
-        .join("");
-      const claimIds = group.claims.map((claim) => claim.id).join(",");
-      return `
-        <article class="conflict-group">
-          <div class="conflict-head">
-            <span class="conflict-title">Çelişkili grup — aynı konu, farklı değerler</span>
-            <button class="btn btn-outline btn-xs" type="button" data-conflict-mark="${escapeHtml(
-              claimIds,
-            )}">Çelişki olarak işaretle</button>
-          </div>
-          <div class="conflict-claims">${cards}</div>
-        </article>`;
-    })
-    .join("");
-}
-
-// Kanıt yakalama anından iddia zincirine kadar kronolojik görünüm.
-function renderTimeline() {
-  if (!els.timelineList) return;
-  const items = [...state.evidenceItems].sort((a, b) =>
-    String(a.capturedAt || a.createdAt || "").localeCompare(String(b.capturedAt || b.createdAt || "")),
-  );
-  if (els.timelineCount) els.timelineCount.textContent = String(items.length);
-  if (items.length === 0) {
-    els.timelineList.innerHTML = `<div class="empty-note">Kayıtlar yakalandıkları sırayla burada listelenir; iddialarla birlikte okunur.</div>`;
-    return;
-  }
-  const claimByEvidence = new Map();
-  for (const claim of state.claims) {
-    for (const evidenceId of claim.evidenceIds || []) {
-      if (!claimByEvidence.has(evidenceId)) claimByEvidence.set(evidenceId, []);
-      claimByEvidence.get(evidenceId).push(claim);
-    }
-  }
-  els.timelineList.innerHTML = items
-    .map((ev) => {
-      const linked = claimByEvidence.get(ev.id) || [];
-      const claimsHtml = linked.length
-        ? linked
-            .map(
-              (claim) => `<span class="timeline-claim status-${escapeHtml(claim.status || "unverified")}">${escapeHtml(
-                claim.statement.slice(0, 80),
-              )} · ${escapeHtml(CLAIM_STATUS_LABELS[claim.status] || claim.status || "Doğrulanamadı")}</span>`,
-            )
-            .join(" ")
-        : `<span class="timeline-claim status-none">İddia bağlı değil</span>`;
-      const when = formatEvidenceDate(ev.capturedAt || ev.createdAt);
-      const kindLabel = EVIDENCE_KIND_LABELS[ev.kind] || ev.kind || "Kanıt";
-      return `
-        <div class="timeline-item">
-          <div class="timeline-time">${escapeHtml(when)}</div>
-          <div class="timeline-dot kind-${escapeHtml(ev.kind || "manual")}" title="${escapeHtml(kindLabel)}"></div>
-          <div class="timeline-body">
-            <div class="timeline-title">${escapeHtml(kindLabel)} — ${escapeHtml(ev.title || "Başlıksız kanıt")}</div>
-            <div class="timeline-claims">${claimsHtml}</div>
-          </div>
-        </div>`;
-    })
-    .join("");
-}
-
 function renderEvidencePanel() {
   if (!els.evidenceList || !els.claimsList) return;
   if (els.evidenceCount) els.evidenceCount.textContent = String(state.evidenceItems.length);
@@ -869,7 +564,7 @@ function renderEvidencePanel() {
                 </div>
               </div>`;
           } else if (ev.kind === "screenshot" && itemMeta.filePath) {
-            const imageUrl = toLocalFileUrl(itemMeta.filePath);
+            const imageUrl = assetUrl(itemMeta.filePath);
             extra = `
               <div class="ocr-footer">
                 <img class="evidence-thumb" src="${escapeHtml(imageUrl)}" alt="Ekran görüntüsü önizleme" />
@@ -946,10 +641,25 @@ function renderEvidencePanel() {
         })
         .join("")
     : `<div class="empty-note">Henüz iddia yok. Kanıtsız iddialar “Doğrulanamadı” olarak kalır.</div>`;
-
-  renderConflicts();
-  renderTimeline();
 }
+
+subscribe("evidenceItems", renderEvidencePanel);
+subscribe("claims", renderEvidencePanel);
+
+function showEvidenceTab() {
+  state.activeCodeTab = "evidence";
+  document.querySelectorAll("[data-code-tab]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.codeTab === "evidence"),
+  );
+  renderCodeList();
+  window.openInspectorPanel?.();
+}
+
+initObservationsTab();
+initQuestionsTab();
+initConflictsTab();
+initTimelineTab();
+initAdbTab({ showTargetProgress, renderActiveTarget, showEvidenceTab });
 
 function populateClaimEvidencePicker() {
   if (!els.claimEvidencePicker) return;
@@ -1005,18 +715,9 @@ if (els.btnAddWeb) {
 if (els.btnAddClaim) {
   els.btnAddClaim.addEventListener("click", () => showEvidenceForm("claim"));
 }
-async function exportClaims(format) {
-  try {
-    const onlyVerified = els.chkExportOnlyVerified ? els.chkExportOnlyVerified.checked : true;
-    const res = await api.exportClaims({ format, onlyVerified });
-    if (res?.path) {
-      await api.openPathInExplorer(res.path);
-    } else {
-      alert(res?.error || "Dışa aktarma başarısız.");
-    }
-  } catch (err) {
-    alert(err?.message || String(err));
-  }
+function exportClaims(format) {
+  const onlyVerified = els.chkExportOnlyVerified ? els.chkExportOnlyVerified.checked : true;
+  return revealExport(() => api.exportClaims({ format, onlyVerified }));
 }
 for (const [exportEl, format] of [
   [els.btnExportClaims, "markdown"],
@@ -1181,21 +882,6 @@ if (els.claimsList) {
   });
 }
 
-if (els.conflictsList) {
-  els.conflictsList.addEventListener("click", async (event) => {
-    const button = event.target.closest("[data-conflict-mark]");
-    if (!button) return;
-    const claimIds = button.dataset.conflictMark.split(",").map((s) => s.trim()).filter(Boolean);
-    try {
-      const res = await api.markConflicts({ claimIds });
-      if (res?.ok) applyEvidenceState(res.evidenceState);
-      else alert(res?.error || "İşaretlenemedi.");
-    } catch (err) {
-      alert(err?.message || String(err));
-    }
-  });
-}
-
 // Görsel işaretleme (Faz 2.4) — kutular ve oklar kırmızı, kırpma geri kalanı atar.
 
 const ANNOTATION_MAX_WIDTH = 1100;
@@ -1299,7 +985,8 @@ function openAnnotation(evidence) {
     drawAnnotation();
   };
   image.onerror = () => alert("Görsel yüklenemedi; dosya taşınmış veya silinmiş olabilir.");
-  image.src = toLocalFileUrl(filePath);
+  image.crossOrigin = "anonymous"; // tuval dışa aktarılabilsin
+  image.src = assetUrl(filePath);
 }
 
 if (els.annotationCanvas) {
@@ -1410,182 +1097,10 @@ if (els.btnSaveAnnotation) {
       if (res?.ok) {
         applyEvidenceState(res.evidenceState);
         els.annotationModal.classList.add("hidden");
-        state.activeCodeTab = "evidence";
-        document.querySelectorAll("[data-code-tab]").forEach((b) =>
-          b.classList.toggle("active", b.dataset.codeTab === "evidence"),
-        );
-        renderCodeList();
-        window.openInspectorPanel?.();
+        showEvidenceTab();
       } else {
         alert(res?.error || "Kaydedilemedi.");
       }
-    } catch (err) {
-      alert(err?.message || String(err));
-    }
-  });
-}
-
-// Gözlem defteri
-
-function showObservationSchemaError(message) {
-  if (!els.observationSchemaError) return;
-  els.observationSchemaError.textContent = message || "";
-  els.observationSchemaError.classList.toggle("hidden", !message);
-}
-
-if (els.btnSaveObservationSchema) {
-  els.btnSaveObservationSchema.addEventListener("click", async () => {
-    const labels = (els.observationSchemaInput?.value || "")
-      .split(/[,;]/)
-      .map((part) => part.trim())
-      .filter(Boolean);
-    if (labels.length === 0) {
-      showObservationSchemaError("En az bir sütun adı yaz.");
-      return;
-    }
-    try {
-      const res = await api.setObservationSchema({ columns: labels.map((label) => ({ key: label, label })) });
-      if (res?.ok) {
-        showObservationSchemaError("");
-        applyObservationState(res.observationState);
-      } else {
-        showObservationSchemaError(res?.error || "Sütunlar kaydedilemedi.");
-      }
-    } catch (err) {
-      showObservationSchemaError(err?.message || String(err));
-    }
-  });
-}
-
-if (els.observationValuesForm) {
-  els.observationValuesForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const values = {};
-    for (const input of els.observationValueInputs.querySelectorAll("[data-obs-col]")) {
-      values[input.dataset.obsCol] = input.value;
-    }
-    const evidenceId = els.observationEvidenceSelect?.value || null;
-    try {
-      const res = await api.addObservation({ values, evidenceId });
-      if (res?.ok) {
-        applyObservationState(res.observationState);
-        els.observationValuesForm.querySelectorAll("[data-obs-col]").forEach((input) => {
-          input.value = "";
-        });
-      } else {
-        alert(res?.error || "Satır eklenemedi.");
-      }
-    } catch (err) {
-      alert(err?.message || String(err));
-    }
-  });
-}
-
-if (els.observationRows) {
-  els.observationRows.addEventListener("click", async (event) => {
-    const button = event.target.closest("[data-obs-delete]");
-    if (!button) return;
-    try {
-      const res = await api.deleteObservation({ id: button.dataset.obsDelete });
-      if (res?.ok) applyObservationState(res.observationState);
-      else alert(res?.error || "Satır silinemedi.");
-    } catch (err) {
-      alert(err?.message || String(err));
-    }
-  });
-}
-
-async function exportObservations(format) {
-  try {
-    const res = await api.exportObservations({ format });
-    if (res?.path) {
-      await api.openPathInExplorer(res.path);
-    } else {
-      alert(res?.error || "Dışa aktarma başarısız.");
-    }
-  } catch (err) {
-    alert(err?.message || String(err));
-  }
-}
-if (els.btnExportObservationsCsv) {
-  els.btnExportObservationsCsv.addEventListener("click", () => exportObservations("csv"));
-}
-if (els.btnExportObservationsMd) {
-  els.btnExportObservationsMd.addEventListener("click", () => exportObservations("markdown"));
-}
-
-// Soru listesi
-if (els.btnSeedQuestions) {
-  els.btnSeedQuestions.addEventListener("click", async () => {
-    if (state.questions.length > 0) {
-      const ok = window.confirm("Soru listesi yenilenecek; mevcut soruların durum ve iddia bağları silinir. Devam edilsin mi?");
-      if (!ok) return;
-    }
-    try {
-      const res = await api.seedQuestions();
-      if (res?.ok) applyQuestionState(res.questionState);
-      else alert(res?.error || "Şablon eklenemedi.");
-    } catch (err) {
-      alert(err?.message || String(err));
-    }
-  });
-}
-
-if (els.btnQuestionAdd) {
-  els.btnQuestionAdd.addEventListener("click", async () => {
-    const text = (els.questionAddInput?.value || "").trim();
-    if (!text) return;
-    try {
-      const res = await api.addQuestion({ text });
-      if (res?.ok) {
-        applyQuestionState(res.questionState);
-        els.questionAddInput.value = "";
-      } else {
-        alert(res?.error || "Soru eklenemedi.");
-      }
-    } catch (err) {
-      alert(err?.message || String(err));
-    }
-  });
-}
-
-if (els.questionsList) {
-  els.questionsList.addEventListener("change", async (event) => {
-    const statusSelect = event.target.closest("[data-question-status]");
-    if (statusSelect) {
-      try {
-        const res = await api.setQuestionStatus({ id: statusSelect.dataset.questionStatus, status: statusSelect.value });
-        if (res?.ok) applyQuestionState(res.questionState);
-      } catch (err) {
-        alert(err?.message || String(err));
-      }
-      return;
-    }
-    const claimSelect = event.target.closest("[data-question-claim]");
-    if (claimSelect) {
-      const id = claimSelect.dataset.questionClaim;
-      const claimId = claimSelect.value || null;
-      const question = state.questions.find((q) => q.id === id);
-      try {
-        const res = await api.setQuestionStatus({
-          id,
-          status: claimId ? "answered" : question?.status || "open",
-          claimId,
-        });
-        if (res?.ok) applyQuestionState(res.questionState);
-      } catch (err) {
-        alert(err?.message || String(err));
-      }
-    }
-  });
-
-  els.questionsList.addEventListener("click", async (event) => {
-    const button = event.target.closest("[data-question-delete]");
-    if (!button) return;
-    try {
-      const res = await api.deleteQuestion({ id: button.dataset.questionDelete });
-      if (res?.ok) applyQuestionState(res.questionState);
-      else alert(res?.error || "Soru silinemedi.");
     } catch (err) {
       alert(err?.message || String(err));
     }
@@ -1643,145 +1158,12 @@ els.btnScanRunning.addEventListener("click", async () => {
   }
 });
 
-// Phone (ADB) Actions
-async function scanDevices() {
-  els.adbDeviceSelect.innerHTML = `<option value="">Taranıyor...</option>`;
-  try {
-    const devices = await api.listAdbDevices();
-    els.adbDeviceSelect.innerHTML = "";
-    if (!devices.length) {
-      els.adbDeviceSelect.innerHTML = `<option value="">Bağlı telefon bulunamadı (USB Hata Ayıklama açık mı?)</option>`;
-      return;
-    }
-    for (const d of devices) {
-      const opt = document.createElement("option");
-      opt.value = d.serial;
-      opt.textContent = `${d.model || d.product || d.serial} (${d.state})`;
-      els.adbDeviceSelect.appendChild(opt);
-    }
-    if (devices[0]?.serial) {
-      await loadPhonePackages();
-    }
-  } catch (err) {
-    els.adbDeviceSelect.innerHTML = `<option value="">Hata: ${escapeHtml(err?.message || String(err))}</option>`;
-  }
-}
-
-async function loadPhonePackages() {
-  const serial = els.adbDeviceSelect.value;
-  if (!serial) return;
-  els.adbPackagesList.innerHTML = `<div class="empty-note">Paketler listeleniyor...</div>`;
-  try {
-    const pkgs = await api.listAdbPackages(serial, els.adbScopeSelect.value);
-    state.adbPackages = pkgs;
-    renderAdbPackages();
-  } catch (err) {
-    els.adbPackagesList.innerHTML = `<div class="empty-note">Hata: ${escapeHtml(err?.message || String(err))}</div>`;
-  }
-}
-
-function renderAdbPackages() {
-  const q = els.adbFilterInput.value.trim().toLowerCase();
-  const filtered = state.adbPackages.filter((p) => !q || p.package_name.toLowerCase().includes(q));
-  els.adbPackagesList.innerHTML = "";
-  if (!filtered.length) {
-    els.adbPackagesList.innerHTML = `<div class="empty-note">Paket bulunamadı.</div>`;
-    return;
-  }
-  const frag = document.createDocumentFragment();
-  for (const p of filtered.slice(0, 150)) {
-    const row = document.createElement("div");
-    row.className = "list-row";
-    row.innerHTML = `
-      <div class="list-row-main">
-        <div class="list-row-title">${escapeHtml(p.package_name)}</div>
-        <div class="list-row-sub">${escapeHtml(p.base_apk_device_path)}</div>
-      </div>
-      <button class="btn btn-primary btn-xs">Aç</button>
-    `;
-    row.querySelector("button").addEventListener("click", (e) => {
-      e.stopPropagation();
-      openPhonePackage(p.package_name);
-    });
-    row.addEventListener("click", () => openPhonePackage(p.package_name));
-    frag.appendChild(row);
-  }
-  els.adbPackagesList.appendChild(frag);
-}
-
-async function openPhonePackage(packageName) {
-  const serial = els.adbDeviceSelect.value;
-  if (!serial || !packageName) return;
-  showTargetProgress(`Telefondan çekilip analiz ediliyor: ${packageName}...`);
-  try {
-    const target = await api.pullAndOpenAdbPackage(serial, packageName, false);
-    renderActiveTarget(target);
-    showTargetProgress("");
-  } catch (err) {
-    showTargetProgress(`Hata: ${err?.message || err}`);
-  }
-}
-
-els.btnScanDevices.addEventListener("click", scanDevices);
-els.btnLoadPackages.addEventListener("click", loadPhonePackages);
-els.adbFilterInput.addEventListener("input", renderAdbPackages);
 els.explorerSearch.addEventListener("input", () => {
   if (state.activeTarget?.paginated) {
     clearTimeout(explorerSearchTimer);
     explorerSearchTimer = setTimeout(() => renderExplorerItems(), 120);
   } else {
     renderExplorerItems();
-  }
-});
-
-els.btnForegroundApp.addEventListener("click", async () => {
-  const serial = els.adbDeviceSelect.value;
-  if (!serial) {
-    await scanDevices();
-  }
-  const activeSerial = els.adbDeviceSelect.value;
-  if (!activeSerial) return;
-  showTargetProgress("Telefonda açık uygulama okunuyor...");
-  try {
-    const fg = await api.getForegroundApp(activeSerial);
-    if (!fg.packageName) {
-      showTargetProgress("Ön plandaki uygulama algılanamadı (ekran açık mı?).");
-      setTimeout(() => showTargetProgress(""), 3500);
-      return;
-    }
-    els.adbFilterInput.value = fg.packageName;
-    renderAdbPackages();
-    await openPhonePackage(fg.packageName);
-  } catch (err) {
-    showTargetProgress(`Hata: ${err?.message || err}`);
-  }
-});
-
-els.btnAdbScreenshot.addEventListener("click", async () => {
-  const serial = els.adbDeviceSelect.value;
-  if (!serial) {
-    showTargetProgress("Önce bir cihaz seç (Telefonları Tara).");
-    setTimeout(() => showTargetProgress(""), 2500);
-    return;
-  }
-  showTargetProgress("Ekran görüntüsü alınıyor…");
-  try {
-    const res = await api.adbScreenshot({ serial });
-    if (!res?.ok) {
-      showTargetProgress(`Ekran görüntüsü alınamadı: ${res?.error || "bilinmeyen hata"}`);
-      return;
-    }
-    applyEvidenceState(res.evidenceState);
-    state.activeCodeTab = "evidence";
-    document.querySelectorAll("[data-code-tab]").forEach((b) =>
-      b.classList.toggle("active", b.dataset.codeTab === "evidence"),
-    );
-    renderCodeList();
-    window.openInspectorPanel?.();
-    showTargetProgress(`Ekran görüntüsü kaydedildi: ${res.path}`);
-    setTimeout(() => showTargetProgress(""), 4000);
-  } catch (err) {
-    showTargetProgress(`Hata: ${err?.message || err}`);
   }
 });
 
@@ -2428,6 +1810,7 @@ async function selectCodeArtifact(itemId) {
   state.selectedCodeId = itemId;
   renderCodeList();
   const item = state.codeItems.find((i) => i.id === itemId);
+  setState({ currentAddress: item?.meta?.rvas?.[0] ?? null });
   if (!item) return;
 
   els.viewerTitle.textContent = item.title;
@@ -3369,6 +2752,10 @@ api.onEvent("agent:event", ({ type, data }) => {
     msg.rawText += data;
     scheduleAssistantRender();
     setMessageStatus(msg, "Yanıt yazılıyor…", "writing");
+  } else if (type === "answer_replace") {
+    // Kanıt kapısının reddettiği akış metninin yerine düzeltilmiş yanıt gelir.
+    msg.rawText = data.text;
+    scheduleAssistantRender();
   } else if (type === "tool_start") {
     msg.toolsEl.classList.remove("hidden");
     const badge = document.createElement("span");
@@ -3435,72 +2822,6 @@ api.onEvent("agent:event", ({ type, data }) => {
     scheduleAssistantRender();
   }
 });
-
-function escapeHtml(str) {
-  return String(str ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
-// Markdown is produced by the local model, so raw HTML it emits must never be
-// trusted: strip active content and unsafe URL schemes before injecting it.
-const BLOCKED_TAGS = new Set([
-  "SCRIPT", "STYLE", "IFRAME", "FRAME", "FRAMESET", "OBJECT", "EMBED",
-  "APPLET", "LINK", "META", "BASE", "FORM", "INPUT", "BUTTON", "TEXTAREA",
-  "SELECT", "OPTION", "TEMPLATE", "SVG", "MATH",
-]);
-
-function sanitizeMarkdownHtml(html) {
-  const tpl = document.createElement("template");
-  tpl.innerHTML = html;
-  const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_ELEMENT);
-  const doomed = [];
-  while (walker.nextNode()) {
-    const el = walker.currentNode;
-    const tag = el.tagName.toUpperCase();
-    if (BLOCKED_TAGS.has(tag)) {
-      doomed.push(el);
-      continue;
-    }
-    for (const attr of [...el.attributes]) {
-      const name = attr.name.toLowerCase();
-      const value = attr.value.trim();
-      if (name.startsWith("on") || name === "style" || name === "srcdoc") {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-      if (name === "href" || name === "src" || name === "xlink:href") {
-        const compact = value.replace(/[\s\u0000-\u001f]/g, "").toLowerCase();
-        const isSafeDataImage = /^data:image\/(png|jpeg|jpg|webp|gif);base64,/.test(compact);
-        if (/^(javascript|vbscript|file):/.test(compact) || (compact.startsWith("data:") && !isSafeDataImage)) {
-          el.removeAttribute(attr.name);
-        }
-      }
-    }
-    if (tag === "A" && el.hasAttribute("href")) {
-      el.setAttribute("target", "_blank");
-      el.setAttribute("rel", "noopener noreferrer");
-    }
-  }
-  for (const el of doomed) el.remove();
-  return tpl.innerHTML;
-}
-
-function toLocalFileUrl(filePath) {
-  const normalized = String(filePath || "").replaceAll("\\", "/");
-  return `file:///${encodeURI(normalized).replaceAll("#", "%23").replaceAll("?", "%3F")}`;
-}
-
-function renderMarkdown(text) {
-  if (!window.marked) return escapeHtml(text);
-  try {
-    return sanitizeMarkdownHtml(window.marked.parse(text || ""));
-  } catch {
-    return escapeHtml(text);
-  }
-}
 
 // Bootstrap
 function replayActivityId(ev, index) {

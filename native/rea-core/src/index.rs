@@ -5,9 +5,10 @@ use crate::pe::*;
 use crate::scan::*;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 /// Small transactions: the app writes to the same database and must never wait long for the lock.
 const TX_ROWS: usize = 10_000;
 const FTS_FULL_LIMIT: usize = 50_000;
@@ -21,6 +22,7 @@ pub struct Options {
     pub max_code_mb: u64,
     pub max_strings: usize,
     pub l1_only: bool,
+    pub chunk_bytes: u64,
 }
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -36,8 +38,8 @@ impl Writer {
         db.busy_timeout(Duration::from_secs(15))?;
         db.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-128000; PRAGMA foreign_keys=ON;")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version < SCHEMA_VERSION {
-            return Err(format!("indeks şeması eski (v{version}); uygulama önce yükseltmeli").into());
+        if version != SCHEMA_VERSION {
+            return Err(format!("indeks şeması uyumsuz (v{version}, beklenen v{SCHEMA_VERSION})").into());
         }
         Ok(Self { db, module: o.module_id })
     }
@@ -57,13 +59,69 @@ impl Writer {
         Ok(())
     }
 
-    /// Clears a table (and its FTS shadow, by rowid) in short transactions.
-    fn clear(&mut self, table: &str, fts: Option<&str>) -> Res<()> {
-        let pick = format!("SELECT id FROM {table} WHERE module_id=?1 ORDER BY id LIMIT {TX_ROWS}");
+    /// Like `batches`, but records progress in the same transaction so an interrupted run continues where it stopped.
+    /// `rows` must have the same content and order in every run.
+    fn resumable<T>(&mut self, step: &str, sql: &str, rows: &[T], mut bind: impl FnMut(&mut rusqlite::CachedStatement, &T, i64) -> rusqlite::Result<()>) -> Res<()> {
+        let module = self.module;
+        let mut done = self.mark(step)?.unwrap_or(0) as usize;
+        while done < rows.len() {
+            let part = &rows[done..rows.len().min(done + TX_ROWS)];
+            let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            {
+                let mut st = tx.prepare_cached(sql)?;
+                for row in part {
+                    bind(&mut st, row, module)?;
+                }
+            }
+            done += part.len();
+            set_mark(&tx, module, step, done as i64)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    fn mark(&self, step: &str) -> Res<Option<i64>> {
+        Ok(self.db.query_row("SELECT chunk FROM scan_runs WHERE module_id=?1 AND stage=?2", params![self.module, step], |r| r.get(0)).optional()?)
+    }
+
+    /// Fills an external-content FTS table from its base table, resuming after the last indexed row.
+    /// `+module_id` keeps SQLite on the rowid; the module index would be scanned in full for every batch.
+    fn fill_fts(&mut self, step: &str, table: &str, column: &str, only: &str) -> Res<()> {
+        let fts = format!("{table}_fts");
+        if !self.has_table(&fts)? {
+            return Ok(());
+        }
+        let mut last = self.mark(step)?.unwrap_or(0);
         loop {
             let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            if let Some(fts) = fts {
-                tx.execute(&format!("DELETE FROM {fts} WHERE rowid IN ({pick})"), [self.module])?;
+            let end: Option<i64> = tx.query_row(
+                &format!("SELECT MAX(id) FROM (SELECT id FROM {table} WHERE +module_id=?1 AND id>?2 ORDER BY id LIMIT {TX_ROWS})"),
+                [self.module, last],
+                |r| r.get(0),
+            )?;
+            let Some(end) = end else { return Ok(()) };
+            tx.execute(
+                &format!("INSERT INTO {fts} (rowid,{column}) SELECT id,{column} FROM {table} WHERE +module_id=?1 AND id>?2 AND id<=?3 {only}"),
+                [self.module, last, end],
+            )?;
+            set_mark(&tx, self.module, step, end)?;
+            tx.commit()?;
+            last = end;
+        }
+    }
+
+    /// Clears a table (and its external-content FTS entries) in short transactions.
+    fn clear(&mut self, table: &str, fts_column: Option<&str>) -> Res<()> {
+        let pick = format!("SELECT id FROM {table} WHERE +module_id=?1 ORDER BY id LIMIT {TX_ROWS}");
+        loop {
+            let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if let Some(column) = fts_column {
+                // Only rows that were really indexed may be removed, otherwise the FTS index is damaged.
+                let sql = format!(
+                    "INSERT INTO {table}_fts ({table}_fts,rowid,{column}) SELECT 'delete',id,{column} FROM {table}
+                     WHERE id IN ({pick}) AND id IN (SELECT id FROM {table}_fts_docsize)"
+                );
+                tx.execute(&sql, [self.module])?;
             }
             let n = tx.execute(&format!("DELETE FROM {table} WHERE id IN ({pick})"), [self.module])?;
             tx.commit()?;
@@ -82,10 +140,6 @@ impl Writer {
 
     fn has_table(&self, name: &str) -> Res<bool> {
         Ok(self.db.query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1", [name], |_| Ok(())).optional()?.is_some())
-    }
-
-    fn next_id(&self, table: &str) -> Res<i64> {
-        Ok(self.db.query_row(&format!("SELECT COALESCE(MAX(seq),0)+1 FROM sqlite_sequence WHERE name='{table}'"), [], |r| r.get(0))?)
     }
 
     fn stage(&self, stage: &str, status: &str, progress: f64, detail: &str) -> Res<()> {
@@ -109,8 +163,9 @@ impl Writer {
     fn write_functions(&mut self, fns: &[NamedFn], imports: &[Import], exports: &[Export]) -> Res<()> {
         self.db.execute("UPDATE modules SET stage_l1=0 WHERE id=?1", [self.module])?;
         let fts = self.has_table("functions_fts")?;
-        self.clear("functions", fts.then_some("functions_fts"))?;
+        self.clear("functions", fts.then_some("name"))?;
         self.clear("links", None)?;
+        self.clear("scan_runs", None)?;
         struct Row<'a> {
             begin: u32,
             end: u32,
@@ -129,10 +184,8 @@ impl Writer {
         let rows: Vec<Row> = own.chain(ext).collect();
         let named = |r: &Row| !r.name.starts_with("sub_");
         let named_count = rows.iter().filter(|r| named(r)).count();
-        let first = self.next_id("functions")?;
-        let mut id = first;
         self.batches(
-            "INSERT INTO functions (id,module_id,rva,end_rva,size,name,name_source,is_external,sort_rank) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            "INSERT INTO functions (module_id,rva,end_rva,size,name,name_source,is_external,sort_rank) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             &rows,
             |st, r, m| {
                 let rank = match r.source {
@@ -141,18 +194,10 @@ impl Writer {
                     _ if named(r) => 1,
                     _ => 2,
                 };
-                st.execute(params![id, m, r.begin, r.end, r.end - r.begin, r.name, r.source, r.external, rank])?;
-                id += 1;
-                Ok(())
+                st.execute(params![m, r.begin, r.end, r.end - r.begin, r.name, r.source, r.external, rank]).map(drop)
             },
         )?;
-        if fts {
-            let all = rows.len() <= FTS_FULL_LIMIT;
-            let picked: Vec<(i64, &Row)> = (first..).zip(&rows).filter(|(_, r)| all || named(r)).collect();
-            self.batches("INSERT INTO functions_fts (rowid,module_id,fn_id,name) VALUES (?1,?2,?1,?3)", &picked, |st, (id, r), m| {
-                st.execute(params![id, m, r.name]).map(drop)
-            })?;
-        }
+        self.fill_fts("functions_fts", "functions", "name", if rows.len() <= FTS_FULL_LIMIT { "" } else { "AND substr(name,1,4)<>'sub_'" })?;
         const LINK: &str = "INSERT INTO links (module_id,direction,target_module,symbol_name,ordinal,rva,iat_rva,kind) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)";
         self.batches(LINK, imports, |st, i, m| {
             let kind = if i.delayed { "delay_import" } else { "import" };
@@ -170,21 +215,45 @@ impl Writer {
     }
 
     fn write_strings(&mut self, strings: &[FoundString]) -> Res<()> {
-        let fts = self.has_table("strings_fts")?;
-        self.clear("strings", fts.then_some("strings_fts"))?;
-        let first = self.next_id("strings")?;
-        let rows: Vec<(i64, &FoundString)> = (first..).zip(strings).collect();
-        self.batches("INSERT INTO strings (id,module_id,file_offset,rva,encoding,value) VALUES (?1,?2,?3,?4,?5,?6)", &rows, |st, (id, s), m| {
-            st.execute(params![id, m, s.file_offset, s.rva, if s.wide { "utf16le" } else { "ascii" }, s.value]).map(drop)
+        self.resumable("strings_rows", "INSERT INTO strings (module_id,file_offset,rva,encoding,value) VALUES (?1,?2,?3,?4,?5)", strings, |st, s, m| {
+            st.execute(params![m, s.file_offset, s.rva, if s.wide { "utf16le" } else { "ascii" }, s.value]).map(drop)
         })?;
-        if fts {
-            self.batches("INSERT INTO strings_fts (rowid,module_id,string_id,value) VALUES (?1,?2,?1,?3)", &rows, |st, (id, s), m| {
-                st.execute(params![id, m, s.value]).map(drop)
-            })?;
-        }
+        self.fill_fts("strings_fts", "strings", "value", "")?;
         self.db.execute("UPDATE modules SET string_count=?2 WHERE id=?1", params![self.module, strings.len() as i64])?;
         Ok(())
     }
+
+    /// Scan pieces saved by an interrupted run.
+    fn saved_chunks(&self) -> Res<HashMap<usize, Chunk>> {
+        let mut st = self.db.prepare("SELECT chunk,data FROM scan_runs WHERE module_id=?1 AND stage='code' AND data IS NOT NULL")?;
+        let rows = st.query_map([self.module], |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, Vec<u8>>(1)?)))?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (index, data) = row?;
+            if let Some(chunk) = Chunk::decode(index, &data) {
+                out.insert(index, chunk);
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn set_mark(db: &Connection, module: i64, step: &str, value: i64) -> rusqlite::Result<()> {
+    let n = db.prepare_cached("UPDATE scan_runs SET chunk=?3 WHERE module_id=?1 AND stage=?2")?.execute(params![module, step, value])?;
+    if n == 0 {
+        db.prepare_cached("INSERT INTO scan_runs (module_id,stage,chunk,status) VALUES (?1,?2,?3,'done')")?.execute(params![module, step, value])?;
+    }
+    Ok(())
+}
+
+/// False for a damaged file. Runs here because a large index takes seconds to check.
+pub fn quick_check(path: &str) -> bool {
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .and_then(|db| {
+            db.busy_timeout(Duration::from_secs(5))?;
+            db.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))
+        })
+        .is_ok_and(|r| r == "ok")
 }
 
 fn emit(v: Value) {
@@ -233,19 +302,34 @@ fn index(o: &Options) -> Res<()> {
     }
 
     w.db.execute("UPDATE modules SET stage_l2=0 WHERE id=?1", [o.module_id])?;
-    w.clear("scan_runs", None)?;
+    // A run with other limits produces other rows, so its partial result cannot be continued.
+    let config = format!("{}|{}|{}|{}", env!("CARGO_PKG_VERSION"), o.max_code_mb, o.max_strings, o.chunk_bytes);
+    let resumed = w
+        .db
+        .query_row("SELECT 1 FROM scan_runs WHERE module_id=?1 AND stage='config' AND capped_flags=?2", params![o.module_id, config], |_| Ok(()))
+        .optional()?
+        .is_some();
+    if !resumed {
+        w.clear("scan_runs", None)?;
+        let fts = w.has_table("strings_fts")?;
+        w.clear("strings", fts.then_some("value"))?;
+        w.clear("edges", None)?;
+        w.clear_edges_in()?;
+        w.db.execute("DELETE FROM fragments WHERE module_id=?1", [o.module_id])?;
+        w.scan_run("config", 0, "done", &config)?;
+    }
     w.stage("L2", "running", 0.0, "string taraması")?;
-    w.db.execute("DELETE FROM fragments WHERE module_id=?1", [o.module_id])?;
-    w.batches("INSERT OR REPLACE INTO fragments (module_id,begin_rva,end_rva,parent_rva) VALUES (?1,?2,?3,?4)", &pdata.fragments, |st, f, m| {
+    w.resumable("fragments", "INSERT OR REPLACE INTO fragments (module_id,begin_rva,end_rva,parent_rva) VALUES (?1,?2,?3,?4)", &pdata.fragments, |st, f, m| {
         st.execute(params![m, f.begin, f.end, f.parent]).map(drop)
     })?;
 
     let strings = scan_strings(&pe, o.max_strings);
     w.write_strings(&strings.items)?;
-    w.scan_run("strings", 0, "done", if strings.capped { "l2_strings_capped" } else { "" })?;
     w.stage("L2", "running", 0.3, "çağrı ve referans taraması")?;
 
     let supported = pe.machine == AMD64;
+    let mut string_ranges: Vec<_> = strings.items.iter().map(|s| s.range()).collect();
+    string_ranges.sort_unstable();
     let mut code = if supported {
         let index = CodeIndex {
             pe: &pe,
@@ -253,34 +337,38 @@ fn index(o: &Options) -> Res<()> {
             starts: named.iter().map(|f| f.begin).collect(),
             iat: imports.iter().map(|i| i.iat_rva).collect(),
             guard: guard_slots(&pe),
-            strings: strings.items.iter().map(|s| s.rva).collect(),
+            strings: string_ranges,
             relocs: relocations(&pe),
         };
-        let mut done = Vec::new();
-        let scan = index.scan(o.max_code_mb << 20, |chunk, total| {
-            done.push(chunk);
-            emit(json!({ "event": "progress", "stage": "L2", "progress": 0.3 + 0.3 * done.len() as f64 / total as f64 }));
-        });
-        for chunk in done {
-            w.scan_run("code", chunk as i64, "done", "")?;
-        }
-        scan
+        let saved = w.saved_chunks()?;
+        let mut finished = saved.len();
+        #[cfg(debug_assertions)]
+        let stop_after: Option<usize> = std::env::var("REA_CORE_TEST_STOP_AFTER").ok().and_then(|v| v.parse().ok());
+        index.scan(o.max_code_mb << 20, o.chunk_bytes, saved, |chunk, total| -> Res<()> {
+            w.db.prepare_cached("INSERT INTO scan_runs (module_id,stage,chunk,status,data) VALUES (?1,'code',?2,'done',?3)")?
+                .execute(params![o.module_id, chunk.index as i64, chunk.encode()])?;
+            finished += 1;
+            #[cfg(debug_assertions)]
+            if stop_after == Some(finished) {
+                std::process::exit(9);
+            }
+            emit(json!({ "event": "progress", "stage": "L2", "progress": 0.3 + 0.3 * finished as f64 / total as f64 }));
+            Ok(())
+        })?
     } else {
-        CodeScan { edges: vec![], hashes: vec![], scanned: 0, total: 1, capped: false }
+        CodeScan { edges: vec![], hashes: vec![], scanned: 0, total: 1, capped: false, decoded: 0 }
     };
     w.stage("L2", "running", 0.6, "ilişkiler yazılıyor")?;
-    w.clear("edges", None)?;
-    w.clear_edges_in()?;
     // Each table is written in its own key order; random order rewrites most index pages in every transaction.
     code.edges.sort_unstable_by_key(|e| (e.src, e.site));
-    w.batches("INSERT INTO edges (module_id,src_rva,dst_rva,kind,confidence,site_rva) VALUES (?1,?2,?3,?4,?5,?6)", &code.edges, |st, e, m| {
+    w.resumable("edges", "INSERT INTO edges (module_id,src_rva,dst_rva,kind,confidence,site_rva) VALUES (?1,?2,?3,?4,?5,?6)", &code.edges, |st, e, m| {
         st.execute(params![m, e.src, e.dst, e.kind.name(), e.kind.confidence(), e.site]).map(drop)
     })?;
     code.edges.sort_unstable_by_key(|e| (e.dst, e.kind.name(), e.src, e.site));
-    w.batches("INSERT OR IGNORE INTO edges_in (module_id,dst_rva,kind,src_rva,site_rva,confidence) VALUES (?1,?2,?3,?4,?5,?6)", &code.edges, |st, e, m| {
+    w.resumable("edges_in", "INSERT OR IGNORE INTO edges_in (module_id,dst_rva,kind,src_rva,site_rva,confidence) VALUES (?1,?2,?3,?4,?5,?6)", &code.edges, |st, e, m| {
         st.execute(params![m, e.dst, e.kind.name(), e.src, e.site, e.kind.confidence()]).map(drop)
     })?;
-    w.batches("UPDATE functions SET body_hash=?3 WHERE module_id=?1 AND rva=?2", &code.hashes, |st, (rva, hash), m| {
+    w.resumable("hashes", "UPDATE functions SET body_hash=?3 WHERE module_id=?1 AND rva=?2", &code.hashes, |st, (rva, hash), m| {
         st.execute(params![m, rva, hash]).map(drop)
     })?;
 
@@ -306,6 +394,7 @@ fn index(o: &Options) -> Res<()> {
         &format!("UPDATE modules SET stage_l2=1,l2_code_ratio=?2,l2_string_ratio=?3,limitations_json=?4,updated_at={NOW} WHERE id=?1"),
         params![o.module_id, code_ratio, string_ratio, Value::from(limits.clone()).to_string()],
     )?;
+    w.db.execute("DELETE FROM scan_runs WHERE module_id=?1 AND stage='code'", [o.module_id])?;
     w.scan_run("L2", -1, "done", &flags.join(","))?;
     w.stage("L2", "done", 1.0, &format!("{} ilişki · {} string", code.edges.len(), strings.items.len()))?;
     // Keeps the WAL small; harmless when a reader blocks truncation.
@@ -313,7 +402,7 @@ fn index(o: &Options) -> Res<()> {
     emit(json!({
         "event": "done", "ok": true, "functionCount": named.len(), "fragmentCount": pdata.fragments.len(),
         "stringCount": strings.items.len(), "edgeCount": code.edges.len(), "edgesByKind": counts,
-        "codeRatio": code_ratio, "stringRatio": string_ratio, "cappedFlags": flags, "limitations": limits,
+        "decodedBytes": code.decoded, "resumed": resumed, "codeRatio": code_ratio, "stringRatio": string_ratio, "cappedFlags": flags, "limitations": limits,
         "l1Ms": l1_ms, "elapsedMs": started.elapsed().as_millis() as u64,
     }));
     Ok(())

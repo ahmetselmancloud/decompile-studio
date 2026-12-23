@@ -23,6 +23,8 @@ pub struct GuardArgs {
     pub timeout_ms: u64,
     pub cwd: Option<String>,
     pub nonce: Option<String>,
+    /// Passes our own stdin to the child; without it the child reads from NUL.
+    pub stdin: bool,
 }
 
 pub fn raw_command_line() -> String {
@@ -82,6 +84,11 @@ pub fn parse(command_line: &str) -> Result<(GuardArgs, String), String> {
                 return Err("guard: `--` sonrası komut yok".into());
             }
             return Ok((args, tail.to_string()));
+        }
+        if flag == "--stdin" {
+            args.stdin = true;
+            rest = after;
+            continue;
         }
         let (value, _, after) = next_token(after).ok_or(format!("guard: {flag} değeri eksik"))?;
         let number = || value.parse::<u64>().map_err(|_| format!("guard: {flag} sayı olmalı: {value}"));
@@ -199,12 +206,13 @@ fn inheritable_std(id: STD_HANDLE) -> Result<Owned, String> {
             return Ok(Owned(out));
         }
     }
-    open_nul(GENERIC_WRITE)
+    open_nul(if id == STD_INPUT_HANDLE { GENERIC_READ } else { GENERIC_WRITE })
 }
 
 /// Starts the child already inside `job`, so it can never escape before assignment.
-fn spawn(job: &Owned, command: &str, cwd: Option<&str>) -> Result<Owned, String> {
-    let std_handles = [open_nul(GENERIC_READ)?, inheritable_std(STD_OUTPUT_HANDLE)?, inheritable_std(STD_ERROR_HANDLE)?];
+fn spawn(job: &Owned, command: &str, args: &GuardArgs) -> Result<Owned, String> {
+    let stdin = if args.stdin { inheritable_std(STD_INPUT_HANDLE) } else { open_nul(GENERIC_READ) }?;
+    let std_handles = [stdin, inheritable_std(STD_OUTPUT_HANDLE)?, inheritable_std(STD_ERROR_HANDLE)?];
     let handles: Vec<HANDLE> = std_handles.iter().map(|h| h.0).collect();
     let jobs = [job.0];
     unsafe {
@@ -229,7 +237,7 @@ fn spawn(job: &Owned, command: &str, cwd: Option<&str>) -> Result<Owned, String>
             si.lpAttributeList = list;
             let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
             let mut line = wide(command);
-            let dir = cwd.map(wide);
+            let dir = args.cwd.as_deref().map(wide);
             // Sharing our own hidden console saves starting a second conhost (~20 ms).
             let no_window = if GetConsoleCP() == 0 { CREATE_NO_WINDOW } else { 0 };
             let flags = EXTENDED_STARTUPINFO_PRESENT | no_window | CREATE_UNICODE_ENVIRONMENT;
@@ -287,7 +295,11 @@ fn supervise(args: &GuardArgs, command: &str) -> Result<Outcome, String> {
         Parent::Unwatchable => None,
     };
     let job = create_job(args.memory_mb)?;
-    let child = spawn(&job, command, args.cwd.as_deref())?;
+    let child = spawn(&job, command, args)?;
+    if args.stdin {
+        // Our copy would keep the pipe's read end open after the child is gone.
+        unsafe { CloseHandle(GetStdHandle(STD_INPUT_HANDLE)) };
+    }
     let mut waits = vec![child.0];
     waits.extend(parent.as_ref().map(|p| p.0));
     let timeout = if args.timeout_ms == 0 { INFINITE } else { args.timeout_ms.min(0xFFFF_FFFE) as u32 };
@@ -352,11 +364,11 @@ mod tests {
 
     #[test]
     fn keeps_child_quoting_verbatim() {
-        let line = r#""C:\a b\rea-core.exe" guard --memory-mb 512 --timeout-ms 1000 --cwd "C:\x -- y" --nonce n1 -- cmd.exe /d /s /c ""C:\p q\t.bat" "a""""#;
+        let line = r#""C:\a b\rea-core.exe" guard --memory-mb 512 --timeout-ms 1000 --cwd "C:\x -- y" --nonce n1 --stdin -- cmd.exe /d /s /c ""C:\p q\t.bat" "a""""#;
         let (a, rest) = parse(line).unwrap();
         assert_eq!((a.memory_mb, a.timeout_ms), (512, 1000));
         assert_eq!(a.cwd.as_deref(), Some(r"C:\x -- y"));
-        assert_eq!(a.nonce.as_deref(), Some("n1"));
+        assert_eq!((a.nonce.as_deref(), a.stdin), (Some("n1"), true));
         assert_eq!(rest, r#"cmd.exe /d /s /c ""C:\p q\t.bat" "a""""#);
     }
 

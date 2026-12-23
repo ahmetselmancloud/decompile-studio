@@ -2,7 +2,7 @@
 use crate::pe::*;
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 
@@ -22,6 +22,13 @@ pub struct Strings {
     pub scanned: u64,
     pub total: u64,
     pub capped: bool,
+}
+
+impl FoundString {
+    pub fn range(&self) -> (u32, u32) {
+        let bytes = self.value.chars().count() as u32 * if self.wide { 2 } else { 1 };
+        (self.rva, self.rva.saturating_add(bytes))
+    }
 }
 
 /// ASCII and UTF-16LE runs. Runs longer than MAX_STRING are truncated, never dropped.
@@ -127,14 +134,53 @@ pub struct CodeIndex<'a> {
     pub starts: HashSet<u32>,
     pub iat: HashSet<u32>,
     pub guard: Vec<u32>,
-    pub strings: HashSet<u32>,
+    /// `begin..end` of every string, sorted.
+    pub strings: Vec<(u32, u32)>,
     pub relocs: Vec<(u32, u8)>,
 }
 
+#[derive(Debug, Default, PartialEq)]
 pub struct Chunk {
     pub index: usize,
     pub edges: Vec<Edge>,
     pub hashes: Vec<(u32, String)>,
+}
+
+impl Chunk {
+    /// Compact checkpoint form: edge count, 13 bytes per edge, 20 bytes per hash.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = (self.edges.len() as u32).to_le_bytes().to_vec();
+        for e in &self.edges {
+            for v in [e.src, e.dst, e.site] {
+                out.extend(v.to_le_bytes());
+            }
+            out.push(e.kind as u8);
+        }
+        for (rva, hash) in &self.hashes {
+            out.extend(rva.to_le_bytes());
+            out.extend(hash.as_bytes());
+        }
+        out
+    }
+
+    /// None when the checkpoint is damaged; the chunk is then scanned again.
+    pub fn decode(index: usize, data: &[u8]) -> Option<Self> {
+        let word = |b: &[u8]| u32::from_le_bytes(b[..4].try_into().unwrap());
+        let count = word(data.get(..4)?) as usize;
+        let edges = data.get(4..4 + count.checked_mul(13)?)?;
+        let hashes = &data[4 + edges.len()..];
+        if hashes.len() % 20 != 0 {
+            return None;
+        }
+        Some(Self {
+            index,
+            edges: edges
+                .chunks_exact(13)
+                .map(|b| Some(Edge { src: word(b), dst: word(&b[4..]), site: word(&b[8..]), kind: *Kind::ALL.get(b[12] as usize)? }))
+                .collect::<Option<_>>()?,
+            hashes: hashes.chunks_exact(20).map(|b| (word(b), latin1(&b[4..]))).collect(),
+        })
+    }
 }
 
 pub struct CodeScan {
@@ -143,9 +189,17 @@ pub struct CodeScan {
     pub scanned: u64,
     pub total: u64,
     pub capped: bool,
+    /// Bytes decoded in this run; chunks restored from a checkpoint are not counted.
+    pub decoded: u64,
 }
 
 impl CodeIndex<'_> {
+    /// Printable bytes before a string join its run, so a reference may point past the recorded start.
+    fn string_at(&self, rva: u32) -> Option<u32> {
+        let &(begin, end) = self.strings[..self.strings.partition_point(|s| s.0 <= rva)].last()?;
+        (rva < end).then_some(begin)
+    }
+
     fn scan_range(&self, r: &Fragment, edges: &mut Vec<Edge>, hashes: &mut Vec<(u32, String)>) {
         let raw = self.pe.bytes(r.begin, (r.end - r.begin) as usize);
         let mut masked = raw.to_vec();
@@ -179,6 +233,12 @@ impl CodeIndex<'_> {
                     }
                     _ => {}
                 }
+            } else if ins.code() == Code::Jmp_rel8_64 {
+                // Neighbouring functions are often reached by a two-byte jump.
+                let Ok(target) = u32::try_from(ins.near_branch_target()) else { continue };
+                if target != r.parent && self.starts.contains(&target) {
+                    add(Kind::TailCall, target);
+                }
             } else if ins.is_ip_rel_memory_operand() {
                 let c = decoder.get_constant_offsets(&ins);
                 mask(at + c.displacement_offset(), c.displacement_size());
@@ -186,8 +246,10 @@ impl CodeIndex<'_> {
                 if ins.code() == Code::Call_rm64 {
                     let import = self.iat.contains(&target) && !self.guard.contains(&target);
                     add(if import { Kind::CallIat } else { Kind::IndirectUnknown }, target);
-                } else if ins.mnemonic() == Mnemonic::Lea && self.strings.contains(&target) {
-                    add(Kind::StringXref, target);
+                } else if ins.mnemonic() == Mnemonic::Lea {
+                    if let Some(string) = self.string_at(target) {
+                        add(Kind::StringXref, string);
+                    }
                 }
             }
         }
@@ -208,8 +270,9 @@ impl CodeIndex<'_> {
         })
     }
 
-    /// Decodes known code ranges in ~16 MiB chunks on several threads. `max_bytes` 0 means no limit.
-    pub fn scan(&self, max_bytes: u64, mut on_chunk: impl FnMut(usize, usize)) -> CodeScan {
+    /// Decodes known code ranges in `chunk_bytes` pieces on several threads. `max_bytes` 0 means no limit.
+    /// Pieces already present in `done` are reused; `on_chunk` sees every newly decoded one.
+    pub fn scan<E>(&self, max_bytes: u64, chunk_bytes: u64, mut done: HashMap<usize, Chunk>, mut on_chunk: impl FnMut(&Chunk, usize) -> Result<(), E>) -> Result<CodeScan, E> {
         let code: u64 = self.pe.sections.iter().filter(|s| s.executable()).map(|s| s.mapped_size() as u64).sum();
         let (mut chunks, mut current, mut scanned, mut in_chunk) = (Vec::new(), Vec::new(), 0u64, 0u64);
         let (mut capped, mut high) = (false, 0u32);
@@ -227,7 +290,7 @@ impl CodeIndex<'_> {
             scanned += size;
             in_chunk += size;
             current.push(*r);
-            if in_chunk >= CHUNK_BYTES {
+            if in_chunk >= chunk_bytes {
                 chunks.push(std::mem::take(&mut current));
                 in_chunk = 0;
             }
@@ -238,16 +301,23 @@ impl CodeIndex<'_> {
         let workers = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 8));
         let next = AtomicUsize::new(0);
         let (tx, rx) = mpsc::channel();
+        let size = |ranges: &[Fragment]| ranges.iter().map(|r| (r.end - r.begin) as u64).sum::<u64>();
+        done.retain(|i, _| *i < chunks.len());
+        let todo: Vec<usize> = (0..chunks.len()).filter(|i| !done.contains_key(i)).collect();
+        let decoded = todo.iter().map(|&i| size(&chunks[i])).sum();
         let (mut edges, mut hashes) = (Vec::new(), Vec::new());
+        for c in done.into_values() {
+            edges.extend(c.edges);
+            hashes.extend(c.hashes);
+        }
         std::thread::scope(|scope| {
-            for _ in 0..workers.min(chunks.len()) {
-                let (tx, chunks, next) = (tx.clone(), &chunks, &next);
+            for _ in 0..workers.min(todo.len()) {
+                let (tx, chunks, todo, next) = (tx.clone(), &chunks, &todo, &next);
                 scope.spawn(move || {
                     loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(ranges) = chunks.get(index) else { return };
-                        let mut c = Chunk { index, edges: Vec::new(), hashes: Vec::new() };
-                        ranges.iter().for_each(|r| self.scan_range(r, &mut c.edges, &mut c.hashes));
+                        let Some(&index) = todo.get(next.fetch_add(1, Ordering::Relaxed)) else { return };
+                        let mut c = Chunk { index, ..Default::default() };
+                        chunks[index].iter().for_each(|r| self.scan_range(r, &mut c.edges, &mut c.hashes));
                         dedupe(&mut c.edges);
                         if tx.send(c).is_err() {
                             return;
@@ -257,13 +327,15 @@ impl CodeIndex<'_> {
             }
             drop(tx);
             for c in rx {
+                on_chunk(&c, chunks.len())?;
                 edges.extend(c.edges);
                 hashes.extend(c.hashes);
-                on_chunk(c.index, chunks.len());
             }
-        });
+            Ok(())
+        })?;
         dedupe(&mut edges);
-        CodeScan { edges, hashes, scanned, total: code, capped }
+        hashes.sort_unstable();
+        Ok(CodeScan { edges, hashes, scanned, total: code, capped, decoded })
     }
 }
 
@@ -293,10 +365,10 @@ mod tests {
             starts: pdata.functions.iter().map(|f| f.begin).collect(),
             iat: [0x1300, 0x1308].into(),
             guard,
-            strings: [0x1380].into(),
+            strings: vec![(0x137E, 0x1390)],
             relocs: vec![],
         }
-        .scan(max, |_, _| {})
+        .scan::<()>(max, CHUNK_BYTES, HashMap::new(), |_, _| Ok(())).unwrap()
     }
 
     fn fixture() -> (Vec<u8>, Pdata) {
@@ -311,6 +383,7 @@ mod tests {
         rel(&mut b, 0x27, &[0xE9], 0x1100); // tail call
         rel(&mut b, 0x40, &[0xE8], 0x1100); // call from a cold fragment
         rel(&mut b, 0x45, &[0xE9], 0x1010); // jump back into the parent is not a tail call
+        b[0x100..0x102].copy_from_slice(&[0xEB, 0x1E]); // short tail call to 0x1120
         let pdata = Pdata {
             functions: vec![Range { begin: 0x1000, end: 0x102C }, Range { begin: 0x1100, end: 0x1110 }, Range { begin: 0x1120, end: 0x1130 }],
             fragments: vec![Fragment { begin: 0x1040, end: 0x104A, parent: 0x1120 }],
@@ -329,8 +402,9 @@ mod tests {
             (0x1000, Kind::CallIat, 0x1300),
             (0x1000, Kind::IndirectUnknown, 0x1308),
             (0x1000, Kind::LeafCandidate, 0x1200),
-            (0x1000, Kind::StringXref, 0x1380),
+            (0x1000, Kind::StringXref, 0x137E),
             (0x1000, Kind::TailCall, 0x1100),
+            (0x1100, Kind::TailCall, 0x1120),
             (0x1120, Kind::CallDirect, 0x1100),
         ]);
         assert!(!r.capped);
@@ -348,6 +422,34 @@ mod tests {
         assert_eq!(hash(&b), before);
         b[0x1F] ^= 1; // a real immediate
         assert_ne!(hash(&b), before);
+    }
+
+    #[test]
+    fn resumed_scan_equals_a_full_scan_and_damage_is_detected() {
+        let (b, pdata) = fixture();
+        let img = image(AMD64, &[], &b);
+        let pe = Pe::parse(&img).unwrap();
+        let index = CodeIndex {
+            pe: &pe,
+            owners: Owners::new(&pdata),
+            starts: pdata.functions.iter().map(|f| f.begin).collect(),
+            iat: [0x1300].into(),
+            guard: vec![],
+            strings: vec![(0x137E, 0x1390)],
+            relocs: vec![],
+        };
+        let mut saved = Vec::new();
+        let full = index.scan::<()>(0, 1, HashMap::new(), |c, _| Ok(saved.push((c.index, c.encode())))).unwrap();
+        assert_eq!(saved.len(), 4);
+        let done = saved[..3].iter().map(|(i, d)| (*i, Chunk::decode(*i, d).unwrap())).collect();
+        let mut again = Vec::new();
+        let resumed = index.scan::<()>(0, 1, done, |c, _| Ok(again.push(c.index))).unwrap();
+        assert_eq!((resumed.edges, resumed.hashes), (full.edges, full.hashes));
+        assert_eq!(again, [saved[3].0]);
+        assert!(resumed.decoded < full.decoded);
+        assert!(index.scan(0, 1, HashMap::new(), |_, _| Err("disk")).is_err());
+        assert_eq!(Chunk::decode(0, &saved[0].1[..saved[0].1.len() - 1]), None);
+        assert_eq!(Chunk::decode(0, &[9, 0, 0, 0]), None);
     }
 
     #[test]

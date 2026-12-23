@@ -250,3 +250,18 @@ export function formatFiveGateReport(report) {
   if (coverage.blocked) lines.push(`- **Kapsam engeli:** ${coverage.message} (${coverage.reasons.join(", ")})`);
   return lines.join("\n");
 }
+
+/** Yalnızca modelin düzeltebileceği hatalar onarım turu başlatır; ad/etiket uyarıları raporda kalır. */
+export function rejectedClaims(report) {
+  if (!report?.gates || report.passed) return [];
+  const { existence, quote, edge, number, coverage } = report.gates;
+  return [
+    ...edge.unverified.map((e) => `çağrı yönü kanıtta yok: ${e}`),
+    ...number.claims
+      .filter((claim) => claim.kind === "number" && claim.status !== "verified")
+      .map((claim) => `sayı bu bağlamda kanıtta yok: ${claim.raw}`),
+    ...existence.unverified.map((a) => `adres kanıtta yok: ${a}`),
+    ...quote.unverified.map((q) => `alıntı kanıtta yok: ${q}`),
+    ...(coverage.blocked ? coverage.claims.map((t) => `indeks eksikken kesin yokluk hükmü: ${t}`) : []),
+  ];
+}

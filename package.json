@@ -1,7 +1,7 @@
 {
   "name": "rea-studio",
   "productName": "REA Studio",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "license": "MIT",
   "description": "Windows desktop reverse-engineering, Clean Room & Rebuild studio with 3-tier fast analysis (PE/Rizin/Ghidra), REA MCP, and local GGUF / Cloud API / CLI LLM support",
   "main": "electron/main.js",
@@ -10,6 +10,7 @@
     "start": "electron .",
     "build:core": "cargo build --release --manifest-path native/rea-core/Cargo.toml",
     "test": "node scripts/studio-tests.mjs",
+    "eval": "node --no-warnings scripts/eval-ground-truth.mjs",
     "icon": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icon.ps1 && node scripts/build-ico.mjs",
     "package": "node scripts/package-app.mjs",
     "shortcuts": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-shortcuts.ps1"
@@ -23,6 +24,6 @@
   },
   "devDependencies": {
     "@electron/packager": "^20.3.1",
-    "electron": "^35.1.5"
+    "electron": "^45.8.2"
   }
 }

@@ -2,12 +2,13 @@
 
 ## Amaç ve Teknoloji Yığını
 - **Amaç:** Kanıt odaklı Windows masaüstü tersine mühendislik, Clean Room inceleme ve Rebuild çalışma alanı.
-- **Yığın:** Electron 35 · Node.js 20+ (ESM, `node:sqlite` + FTS5) · `rea-agents` MCP (207 araç) · Vanilla HTML/CSS/JS arayüz (`ui/`).
+- **Yığın:** Electron 45 · Node.js 20+ (ESM, `node:sqlite` + FTS5) · `rea-agents` MCP (207 araç) · Vanilla HTML/CSS/JS arayüz (`ui/`).
 - **Veri Kökü:** Geliştirmede `workspace/`, paketli uygulamada `%APPDATA%\REA Studio\workspace` (veya `REA_STUDIO_DATA_DIR`).
 
 ## Komutlar
 - Başlat (dev): `npm start`
-- Test (202 otomatik test; önce `npm run build:core`): `npm test`
+- Test (213 otomatik test; önce `npm run build:core`): `npm test` · Rust: `cargo test --manifest-path native/rea-core/Cargo.toml`
+- Doğruluk ölçümü (60 soru, `objdump` gerekir): `npm run eval` · Performans: `node scripts/scale-benchmark.mjs`
 - İkon üret (tek kaynak `build/icon-master.png` → PNG/ICO/UI/Docs): `npm run icon`
 - Paketle: `npm run package` → `release/REA Studio-win32-x64/REA Studio.exe`
 - Kısayolları güncelle + ikon önbelleğini yenile: `npm run shortcuts`
@@ -31,7 +32,11 @@
   - Faz 3: 50+ MB minified JS byte-offset segmentleyici + Source Map v3 (Base64-VLQ) + `.node` addon bağlayıcı (`backend/jsBundleIndexer.js`), streaming Go `.gopclntab` + Rust panic/crate + MSVC x64 C++ RTTI demangler + maskeli byte-hash (`backend/nativeSymbols.js`), Android Multi-DEX fast-pass + sınıf çakışma kaydı + Hermes HBC V1/New Arch + Flutter AOT snapshot tespitçisi (`backend/dexFastPass.js`), Unity IL2CPP 2022.1+ çoktan-çoğa generic sharing (`backend/il2cppParser.js`), `193/193` test, paketlendi ve `v1.5.0` Release (`9d74e94`) olarak yayınlandı.
 - **v1.6 `rea-core.exe` sidecar (2026-12-23, `feat/rea-core-sidecar`):**
   - `native/rea-core/` tek Rust CLI: `guard` (Job Object), `inspect-pe`, `index-l2` (SQLite'a doğrudan yazar), `disasm`. Node köprüsü `backend/reaCoreBridge.js`. Derleme: `npm run build:core`; paketleme exe yoksa hata verir ve `resources/bin/` altına kopyalar.
-  - Şemanın sahibi `backend/binaryIndexStore.js`'tir (v2: `fragments`, `scan_runs`, `edges_in`). Şemayı değiştirirsen `native/rea-core/src/index.rs` ile birlikte değiştir. Hedefe göre kenar sorguları `edges_in` tablosundan yapılır.
+  - Şemanın sahibi `backend/binaryIndexStore.js`'tir (v3: `fragments`, `scan_runs`, `edges_in`). Şemayı değiştirirsen `native/rea-core/src/index.rs` ile birlikte değiştir. Hedefe göre kenar sorguları `edges_in` tablosundan yapılır.
   - Clean Room varsayılan kapalı izin listesidir (`CLEAN_ROOM_ALLOWED_TOOLS`); hedeften modele giden her metin `wrapUntrustedData` zarfından geçer; CLI köprüsü boş geçici klasörde ve araçları kapalı çalışır.
-  - Kalanlar için bkz. `docs/roadmap/v1.6-plan.md` "Uygulama Durumu".
+  - Veri dosyaları: `project.db` (kullanıcı verisi, günlük yedekli), `index/<parmak izi>.db` (silinebilir), `cache.db` (LRU, silinebilir). İndeks bozulursa silinip yeniden kurulur; `project.db` asla silinmez, kenara taşınır.
+  - Yeni bir araç eklersen `backend/toolPolicy.js` içindeki `READ_ONLY_TOOLS` listesine yalnızca salt okunursa ekle; listede olmayan araç, veri okunmuş turda kullanıcı onayı ister.
+  - Arayüz ES modülüdür: ortak durum `ui/store.js` (`setState` / `subscribe`), sekmeler `ui/tabs/`. Yeni modül en çok 400 satır; her modül yalnızca kendi DOM'una dokunur. Görseller `rea-asset://` ile yüklenir, `file:` CSP'de kapalıdır.
+  - Büyük tabloyu parça parça okuyan SQLite sorgularında `+module_id` kullan; aksi hâlde her parça tüm dizini tarar (açılışı 3,7 → 14 sn yapmıştı).
+  - Durum ve bilinen sınırlar: `docs/roadmap/v1.6-plan.md` "Uygulama Durumu".
 - **v1.6 → v1.7 → v2.0 Yol Haritası Planları (2026-12-23):** 2. tur 3-model beyaz-kutu + adli kod denetimi sonrası 3 ayrı yol haritası belgesi oluşturuldu: `docs/roadmap/v1.6-plan.md` (ölü bağlantılar, `.pdata` `fragments`, worker thread, kapsam/kenar kapısı, Clean Room allowlist, CLI köprüsü kilidi, 7 KB `rea-guard.exe`, Electron 45.x, kalıcı Ghidra, `project.db`/`index.db`, 60 soruluk PDB eval), `docs/roadmap/v1.7-plan.md` (yapılandırılmış iddia + kör doğrulayıcı + sabit yönlendirici, 4 katmanlı kütüphane etiketleme, `annotations` `user_asserted`, ELF/JNI + `.NET`/ILSpy, `iced-x86 WASM` senkron disasm/XREF/yerel graf, `agentOrchestrator.js` modülerleştirme) ve `docs/roadmap/v2.0-plan.md` (ETW/Frida/TTD `dynamic_confirmed`, taint-bariyerli Clean Room Spec IR + diferansiyel uygunluk matrisi, `v1 ↔ v2` Binary Diff, Flutter/Hermes tam üreticileri).

@@ -29,7 +29,8 @@ import { extractViewRows, unwrapReaData } from "./targetResolver.js";
 import { extractZipEntryToFile, readZipEntryBuffer } from "./zipLite.js";
 import { auditTextClaims, formatClaimAudit } from "./claimVerifier.js";
 import { hybridRetrieve } from "./hybridRetrieval.js";
-import { formatFiveGateReport, runFiveEvidenceGates } from "./evidenceGates.js";
+import { formatFiveGateReport, rejectedClaims, runFiveEvidenceGates } from "./evidenceGates.js";
+import { TurnToolGuard } from "./toolPolicy.js";
 import {
   AgentBudgetTracker,
   formatPaginatedToolResult,
@@ -51,6 +52,7 @@ import { WORKSPACE_DIR } from "../config/defaults.js";
 function stripAuditBlocks(text) {
   return String(text || "")
     .replace(/\n*(?:---\s*\n*)?(?:#{1,4}\s*)?Kanıt denetimi[\s\S]*$/gi, "")
+    .replace(/\n*⚠️ \*\*Kanıt kapıları[\s\S]*$/g, "")
     .trim();
 }
 
@@ -913,8 +915,20 @@ export function getToolsForTarget(activeTarget) {
   return nativeTools;
 }
 
+const HYPOTHESIS_NOTE =
+  "⚠️ **Hipotez:** Bu yanıt kanıt kapısından geçemedi ve bir düzeltme turu yetmedi. Aşağıda işaretlenen iddialar doğrulanmadı.";
+
+function buildRepairPrompt(rejected) {
+  return [
+    "Önceki yanıtın kanıt denetiminden geçmedi. Reddedilen iddialar:",
+    wrapUntrustedData(rejected.slice(0, 20).map((line) => `- ${line}`).join("\n"), "reddedilen iddialar"),
+    "Yanıtın tamamını yeniden yaz. Reddedilen her iddiayı araç çıktılarındaki gerçek değerle değiştir; kanıtta yoksa çıkar veya 'doğrulanamadı' de. Yeni iddia ekleme, araç çağırma ve bu düzeltmeden söz etme.",
+  ].join("\n");
+}
+
 export class AgentOrchestrator {
-  constructor({ llamaManager, reaClient, targetSession, codeStore, limits = {}, decompileImpl = null }) {
+  constructor({ llamaManager, reaClient, targetSession, codeStore, limits = {}, decompileImpl = null, approveTool = null }) {
+    this.approveTool = approveTool;
     this.llama = llamaManager;
     this.rea = reaClient;
     this.targetSession = targetSession;
@@ -1952,6 +1966,17 @@ export class AgentOrchestrator {
         let codeText = pseudo || dossier?.pseudocode || dossier?.pseudo_code || "";
         let codeLang = "c";
 
+        // İndeks adresleri RVA'dır; Rizin sanal adres beklediğinden bu adresler önce yerel çekirdekte çözülür.
+        const store = this.targetSession.binaryIndexStore;
+        const fnRva = target.indexModuleId && useLocalNative ? store?.resolveRva(target.indexModuleId, args.procedure) : null;
+        if (!codeText && fnRva && isReaCoreAvailable()) {
+          const dis = await disassembleFunction(target.path, fnRva, { signal });
+          if (dis.ok) {
+            codeText = dis.instructions.map((i) => `${i.rva}  ${i.mnemonic} ${i.operands}`.trimEnd()).join("\n");
+            codeLang = "x86asm";
+          }
+        }
+
         // Ghidra tam oturumu kapalıysa (Rizin/PE hızlı mod) adres üzerinden Hedefli Ghidra (-noanalysis) veya Rizin disassembly dene.
         if (!codeText && target.path) {
           const addrMatch = /0x[0-9a-fA-F]{4,16}/.exec(String(args.procedure || ""));
@@ -1983,15 +2008,6 @@ export class AgentOrchestrator {
           }
         }
 
-        const store = this.targetSession.binaryIndexStore;
-        const fnRva = target.indexModuleId && useLocalNative ? store?.resolveRva(target.indexModuleId, args.procedure) : null;
-        if (!codeText && fnRva && isReaCoreAvailable()) {
-          const dis = await disassembleFunction(target.path, fnRva, { signal });
-          if (dis.ok) {
-            codeText = dis.instructions.map((i) => `${i.rva}  ${i.mnemonic} ${i.operands}`.trimEnd()).join("\n");
-            codeLang = "x86asm";
-          }
-        }
         if (!dossier && fnRva) {
           const calls = store.listEdges(target.indexModuleId, fnRva, { direction: "from", limit: 60 });
           dossier = {
@@ -2164,6 +2180,66 @@ export class AgentOrchestrator {
     });
   }
 
+  _runGates(text, corpus) {
+    const target = this.targetSession?.activeTarget;
+    const indexStore = this.targetSession?.binaryIndexStore;
+    if (!target?.indexModuleId || !indexStore) return null;
+    try {
+      return runFiveEvidenceGates({
+        text,
+        corpus,
+        indexStore,
+        moduleId: target.indexModuleId,
+        coverage: indexStore.getModuleCoverage(target.indexModuleId),
+        limitations: target.limitations || [],
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Kanıt kapısından geçemeyen yanıta tek bir onarım hakkı verir. İkinci kez de geçemezse yanıt
+   * hipotez olarak etiketlenir. `regenerate(prompt)` araçsız, akışsız bir model çağrısıdır.
+   */
+  async _finalizeAnswer({ text, corpus, emit, signal = null, regenerate }) {
+    let answer = String(text || "");
+    let rejected = rejectedClaims(this._runGates(answer, corpus));
+    if (rejected.length && !signal?.aborted) {
+      emit("status", "Kanıt kapısı yanıtı reddetti; bir kez düzeltiliyor…");
+      let repaired = "";
+      try {
+        repaired = String((await regenerate(buildRepairPrompt(rejected))) || "").trim();
+      } catch (err) {
+        if (signal?.aborted) throw err;
+      }
+      if (repaired) {
+        const still = rejectedClaims(this._runGates(repaired, corpus));
+        if (still.length <= rejected.length) [answer, rejected] = [repaired, still];
+      }
+      if (rejected.length) answer = `${HYPOTHESIS_NOTE}\n\n${answer}`;
+      emit("answer_replace", { text: answer });
+    }
+    return this._applyClaimAudit(answer, corpus, emit);
+  }
+
+  /** Onarım çağrısı: aynı konuşma, reddedilen iddialar, araç yok; belirteçler ekrana akmaz. */
+  _regenerator({ messages, answer, emit, ...call }) {
+    return async (prompt) => {
+      const turn = await this._callModelStream({
+        ...call,
+        messages: [...messages, { role: "assistant", content: answer }, { role: "user", content: prompt }],
+        tools: null,
+        maxTokens: 2048,
+        temperature: this._modelTemperature(call.settings, "extractor"),
+        emit: (type, data) => {
+          if (type !== "token") emit(type, data);
+        },
+      });
+      return turn.content;
+    };
+  }
+
   // Model yanıtındaki sayı/metot/düğme iddialarını yalnızca verilen kanıtlarda
   // arar. Eşleşmeyenler yanıta "doğrulanamadı" bloğu olarak eklenir.
   _applyClaimAudit(text, corpus, emit) {
@@ -2175,40 +2251,23 @@ export class AgentOrchestrator {
     } catch {
       return answer;
     }
-    if (!audit || audit.claims.length === 0) return answer;
+    if (audit?.claims.length) {
+      const unverified = audit.claims
+        .filter((claim) => claim.status !== "verified")
+        .slice(0, 20)
+        .map((claim) => ({ kind: claim.kind, raw: claim.raw }));
 
-    const unverified = audit.claims
-      .filter((claim) => claim.status !== "verified")
-      .slice(0, 20)
-      .map((claim) => ({ kind: claim.kind, raw: claim.raw }));
-
-    emit("claim_audit", {
-      summary: audit.summary,
-      unverified,
-      corpusCount: audit.corpusCount,
-      corpusAvailable: audit.corpusAvailable,
-    });
-
-    const markdown = formatClaimAudit(audit);
-    let gateMarkdown = "";
-    const activeTarget = this.targetSession?.activeTarget;
-    if (activeTarget?.indexModuleId && this.targetSession?.binaryIndexStore) {
-      try {
-        const gateReport = runFiveEvidenceGates({
-          text: answer,
-          corpus,
-          indexStore: this.targetSession.binaryIndexStore,
-          moduleId: activeTarget.indexModuleId,
-          coverage: this.targetSession.binaryIndexStore.getModuleCoverage(activeTarget.indexModuleId),
-          limitations: activeTarget.limitations || [],
-        });
-        if (!gateReport.passed) {
-          gateMarkdown = `\n\n${formatFiveGateReport(gateReport)}`;
-        }
-      } catch {
-        // ignore gate errors
-      }
+      emit("claim_audit", {
+        summary: audit.summary,
+        unverified,
+        corpusCount: audit.corpusCount,
+        corpusAvailable: audit.corpusAvailable,
+      });
     }
+
+    const markdown = audit?.claims.length ? formatClaimAudit(audit) : "";
+    const gateReport = this._runGates(answer, corpus);
+    const gateMarkdown = gateReport && !gateReport.passed ? `\n\n${formatFiveGateReport(gateReport)}` : "";
     const suffix = `${markdown || ""}${gateMarkdown}`;
     if (!suffix) return answer;
     emit("token", suffix);
@@ -2257,6 +2316,7 @@ export class AgentOrchestrator {
     let text = "";
     let executedToolCalls = 0;
     const turnEvidence = [];
+    const guard = new TurnToolGuard({ tainted: Boolean(ragContext || recentActivity), approve: this.approveTool });
     const maxSteps = 4;
     const maxToolCalls = 8;
 
@@ -2301,7 +2361,9 @@ export class AgentOrchestrator {
           if (typeof executeResearchTool !== "function") {
             throw new Error("Araştırma araçları bağlı değil.");
           }
+          await guard.authorize(fnName, fnArgs);
           const result = await executeResearchTool(fnName, fnArgs);
+          guard.noteOutput(fnName);
           executedToolCalls += 1;
           output = JSON.stringify(result);
           // Yalnızca gerçek kaynak çıktıları denetime girer; add_claim/list_claims
@@ -2333,8 +2395,13 @@ export class AgentOrchestrator {
       text = "Araştırma turu tamamlandı ancak model açıklama üretmedi.";
     }
     const auditCorpus = [...(Array.isArray(evidenceCorpus) ? evidenceCorpus : []), ...turnEvidence];
-    text = this._applyClaimAudit(text, auditCorpus, emit);
-    return text;
+    return await this._finalizeAnswer({
+      text,
+      corpus: auditCorpus,
+      emit,
+      signal,
+      regenerate: this._regenerator({ baseUrl, modelId, settings, messages, answer: text, signal, emit }),
+    });
   }
 
   async runChatTurn({ settings, history, userMessage, signal, emit, recentActivity = "", evidenceCorpus = [], ragContext = "" }) {
@@ -2426,6 +2493,10 @@ export class AgentOrchestrator {
     const executedCache = new Map(); // canonicalKey -> compact output
     const consecutiveFailures = new Map(); // toolName -> count
     const blockedTools = new Set();
+    const guard = new TurnToolGuard({
+      tainted: Boolean(target || ragBlock || memoryBlock || activityBlock || prefetchBlock),
+      approve: this.approveTool,
+    });
     const budgetTracker = new AgentBudgetTracker({ maxSteps, maxDurationMs: maxWallMs, maxConsecutiveEmpty: 3 });
 
     for (let step = 0; step < maxSteps; step++) {
@@ -2712,7 +2783,9 @@ export class AgentOrchestrator {
 
         let toolOut;
         try {
+          await guard.authorize(fnName, fnArgs);
           const resultObj = await this.executeTool(settings, fnName, fnArgs, emit, signal, { basket: true });
+          guard.noteOutput(fnName);
           toolOut =
             typeof resultObj === "string"
               ? truncateText(resultObj, 10_000)
@@ -2870,9 +2943,17 @@ export class AgentOrchestrator {
       ...turnEvidence,
       ...turnArtifacts,
     ];
-    fullAssistantText = this._applyClaimAudit(fullAssistantText, auditCorpus, emit);
-
-    return fullAssistantText;
+    return await this._finalizeAnswer({
+      text: fullAssistantText,
+      corpus: auditCorpus,
+      emit,
+      signal,
+      regenerate: this._regenerator({
+        ...{ baseUrl, modelId, settings, signal, emit },
+        messages: maskOldObservations(messages, { keepRecentTurns: 3 }),
+        answer: fullAssistantText,
+      }),
+    });
   }
 
   /**
@@ -3135,6 +3216,7 @@ export class AgentOrchestrator {
 
     // 6) Model yalnızca kanıtı açıklar; araç seçme yetkisi yok.
     let text = "";
+    let regenerate = async () => "";
     if (codeCount > 0) {
       addStep("Model kanıtı açıklıyor", "running", "Çıkarılan gerçek kodlar modele verildi; sadece açıklama isteniyor.", {
         kind: "explain",
@@ -3146,20 +3228,21 @@ export class AgentOrchestrator {
         const activityNote = recentActivity
           ? `\n\nÖnceki turda yapılanlar (tekrar etme):\n${wrapUntrustedData(String(recentActivity).slice(0, 1200), "aktivite")}`
           : "";
+        const messages = [
+          {
+            role: "system",
+            content:
+              "Sen REA Studio'nun kanıt açıklayıcısısın. Sana yalnızca uygulamanın gerçekten çıkardığı kod parçaları verilir. Görevin: bu kodu sade Türkçe ile adım adım açıklamak. Kurallar: (1) Sana verilmeyen hiçbir kodu, sınıfı, metodu veya formülü uydurma. (2) Her iddiayı 'Sınıf::Metot' biçiminde bir kod parçasına bağla. (3) Kodun tamamını tekrar yazma; önemli satırlara atıf yap. (4) Önce 'ne buldum', sonra 'mekanizma', en sonda 'engel/sonraki adım' başlıklarıyla kısa ve net yaz. " +
+              UNTRUSTED_SOURCE_RULE +
+              activityNote,
+          },
+          { role: "user", content: evidencePrompt },
+        ];
         const turns = await this._callModelStream({
           baseUrl,
           modelId,
           settings,
-          messages: [
-            {
-              role: "system",
-              content:
-                "Sen REA Studio'nun kanıt açıklayıcısısın. Sana yalnızca uygulamanın gerçekten çıkardığı kod parçaları verilir. Görevin: bu kodu sade Türkçe ile adım adım açıklamak. Kurallar: (1) Sana verilmeyen hiçbir kodu, sınıfı, metodu veya formülü uydurma. (2) Her iddiayı 'Sınıf::Metot' biçiminde bir kod parçasına bağla. (3) Kodun tamamını tekrar yazma; önemli satırlara atıf yap. (4) Önce 'ne buldum', sonra 'mekanizma', en sonda 'engel/sonraki adım' başlıklarıyla kısa ve net yaz. " +
-                UNTRUSTED_SOURCE_RULE +
-                activityNote,
-            },
-            { role: "user", content: evidencePrompt },
-          ],
+          messages,
           tools: null,
           signal,
           emit,
@@ -3168,6 +3251,7 @@ export class AgentOrchestrator {
         });
         text = (turns.content || "").trim();
         if (!text) throw new Error("Model boş açıklama döndürdü.");
+        regenerate = this._regenerator({ baseUrl, modelId, settings, messages, answer: text, signal, emit });
         addStep("Açıklama hazır", "ok", `${text.length.toLocaleString("tr-TR")} karakter`, {
           kind: "explain",
         });
@@ -3204,7 +3288,7 @@ export class AgentOrchestrator {
           content: JSON.stringify(typeInfo).slice(0, 20_000),
         })),
       ];
-      text = this._applyClaimAudit(text, auditCorpus, emit);
+      text = await this._finalizeAnswer({ text, corpus: auditCorpus, emit, signal, regenerate });
     }
 
     // Kod çıktıysa mekanizmayı model anlattı; kanıt özeti her durumda görünür.

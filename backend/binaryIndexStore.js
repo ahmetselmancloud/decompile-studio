@@ -1,13 +1,15 @@
-// REA Studio — Büyük ölçekli binary indeks ve decompile önbellek deposu.
-// Tek yazıcılı SQLite WAL + FTS5 trigram (detail=none) + sıkıştırılmış decompile cache + karantina.
+// REA Studio — index.db: hedefe özel, silinince yeniden üretilen binary indeksi.
+// SQLite WAL + dış içerikli FTS5 trigram (detail=none). Decompile sonuçları ayrı cache.db dosyasındadır.
 
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { WORKSPACE_DIR } from "../config/defaults.js";
+import { DecompileCache } from "./decompileCache.js";
+import { isCorruptError, isIntact, removeDb, wasClosedUncleanly } from "./sqliteFiles.js";
 
-export const DEFAULT_INDEX_DB_PATH = path.join(WORKSPACE_DIR, "binary-index.db");
+export const DEFAULT_INDEX_DIR = path.join(WORKSPACE_DIR, "index");
+const SCHEMA_VERSION = 3;
 
 const FTS_FULL_LIMIT = 50_000;
 const LIKE_CAP = 10_000;
@@ -76,14 +78,66 @@ export class BinaryIndexStore {
   #hasFunctionsFts = false;
   #hasStringsFts = false;
 
-  constructor(dbPathOrOpts = DEFAULT_INDEX_DB_PATH) {
-    const dbPath =
-      typeof dbPathOrOpts === "string"
-        ? dbPathOrOpts
-        : dbPathOrOpts?.dbPath || DEFAULT_INDEX_DB_PATH;
-    this.dbPath = dbPath;
-    if (dbPath !== ":memory:") fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-    this.#db = new DatabaseSync(dbPath);
+  #dir = null;
+  #cache = null;
+  #cacheOptions;
+
+  /**
+   * `dbPath` (veya düz metin) tek sabit dosya açar. Verilmezse her hedef `dir` altında kendi dosyasını
+   * alır ve kullanmadan önce `openTarget` çağrılmalıdır.
+   */
+  constructor(options = {}) {
+    const { dbPath, dir = DEFAULT_INDEX_DIR, cachePath, cacheMaxBytes } =
+      typeof options === "string" ? { dbPath: options } : options;
+    const base = dbPath ? path.dirname(dbPath) : path.dirname(dir);
+    this.#cacheOptions = {
+      dbPath: cachePath ?? (dbPath === ":memory:" ? ":memory:" : path.join(base, "cache.db")),
+      maxBytes: cacheMaxBytes,
+      legacyPath: dbPath ? null : path.join(base, "binary-index.db"),
+    };
+    this.dbPath = null;
+    if (dbPath) this.#openFile(dbPath);
+    else this.#dir = dir;
+  }
+
+  /**
+   * Hedefin dosyasını açar. Temiz kapanmamış veya hata vermiş dosya önce denetlenir; hasarlıysa silinir,
+   * çünkü indeks ikili dosyadan yeniden kurulur. `check` büyük dosyayı ana iş parçacığı dışında denetler.
+   */
+  async openTarget(key, { check = async (file) => isIntact(file) } = {}) {
+    if (!this.#dir) return;
+    const file = path.join(this.#dir, `${key}.db`);
+    const marker = `${file}.check`;
+    if (this.dbPath === file && !fs.existsSync(marker)) return;
+    this.#closeIndex();
+    if (fs.existsSync(marker) || wasClosedUncleanly(file)) {
+      if (!(await check(file))) removeDb(file);
+      fs.rmSync(marker, { force: true });
+    }
+    this.#openFile(file);
+  }
+
+  /** Bozulma hatasından sonra dosya bir sonraki açılışta denetlenir. */
+  noteError(err) {
+    if (this.#dir && this.dbPath && isCorruptError(err)) fs.writeFileSync(`${this.dbPath}.check`, "");
+  }
+
+  #openFile(file) {
+    this.dbPath = file;
+    if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
+    try {
+      this.#connect();
+    } catch (err) {
+      if (!isCorruptError(err) || file === ":memory:") throw err;
+      this.#closeIndex();
+      removeDb(file);
+      this.dbPath = file;
+      this.#connect();
+    }
+  }
+
+  #connect() {
+    this.#db = new DatabaseSync(this.dbPath);
     this.#db.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
@@ -93,6 +147,33 @@ export class BinaryIndexStore {
       PRAGMA foreign_keys = ON;
     `);
     this._migrate();
+  }
+
+  #closeIndex() {
+    this.#statements.clear();
+    try {
+      this.#db?.close();
+    } catch {
+      // zaten kapalı
+    }
+    this.#db = null;
+    this.dbPath = null;
+  }
+
+  get cache() {
+    if (!this.#cache) {
+      const { dbPath, maxBytes, legacyPath } = this.#cacheOptions;
+      const importLegacy = legacyPath && !fs.existsSync(dbPath) && fs.existsSync(legacyPath);
+      this.#cache = new DecompileCache({ dbPath, maxBytes });
+      if (importLegacy) {
+        try {
+          this.#cache.importFrom(legacyPath);
+        } catch (err) {
+          if (!isCorruptError(err)) throw err;
+        }
+      }
+    }
+    return this.#cache;
   }
 
   _migrate() {
@@ -184,23 +265,7 @@ export class BinaryIndexStore {
             updated_at TEXT NOT NULL,
             PRIMARY KEY(module_id, stage)
           );
-
-          CREATE TABLE IF NOT EXISTS decompile_cache (
-            cache_key TEXT PRIMARY KEY,
-            module_fingerprint TEXT,
-            rva TEXT,
-            analyzer TEXT,
-            analyzer_version TEXT,
-            code_zlib BLOB,
-            meta_json TEXT NOT NULL DEFAULT '{}',
-            error_code TEXT,
-            fail_count INTEGER NOT NULL DEFAULT 0,
-            quarantined INTEGER NOT NULL DEFAULT 0,
-            updated_at TEXT NOT NULL
-          );
         `);
-        this.#createFts("strings_fts", "module_id UNINDEXED, string_id UNINDEXED, value");
-        this.#createFts("functions_fts", "module_id UNINDEXED, fn_id UNINDEXED, name");
         this.#db.exec("PRAGMA user_version = 1");
       });
     }
@@ -245,20 +310,47 @@ export class BinaryIndexStore {
         `);
       });
     }
+    if (version < 3) {
+      // Eski FTS tabloları her metnin ikinci kopyasını tutuyordu. İndeks dosyadan yeniden kurulur.
+      const hadCache = this.#db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'decompile_cache'").get();
+      if (hadCache) this.cache.importFrom(this.dbPath);
+      this.#tx(() => {
+        this.#db.exec(`
+          DROP TABLE IF EXISTS decompile_cache;
+          DROP TABLE IF EXISTS strings_fts;
+          DROP TABLE IF EXISTS functions_fts;
+          ALTER TABLE scan_runs ADD COLUMN data BLOB;
+          UPDATE modules SET stage_l1 = 0, stage_l2 = 0;
+        `);
+        this.#createFts("strings", "value");
+        this.#createFts("functions", "name");
+        this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      });
+    }
     const exists = this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
     this.#hasFunctionsFts = Boolean(exists.get("functions_fts"));
     this.#hasStringsFts = Boolean(exists.get("strings_fts"));
   }
 
-  #createFts(table, columns) {
+  #createFts(table, column) {
     for (const options of ["tokenize='trigram', detail=none", "tokenize='trigram'"]) {
       try {
-        this.#db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS ${table} USING fts5(${columns}, ${options})`);
+        this.#db.exec(
+          `CREATE VIRTUAL TABLE ${table}_fts USING fts5(${column}, content='${table}', content_rowid='id', ${options})`,
+        );
         return;
       } catch {
         // Fallback to standard trigram or LIKE if FTS5 unavailable.
       }
     }
+  }
+
+  /** Dış içerikli FTS'te yalnızca gerçekten indekslenmiş satır silinebilir, aksi halde indeks bozulur. */
+  #clearFts(table, column, moduleId) {
+    this.#stmt(
+      `INSERT INTO ${table}_fts (${table}_fts, rowid, ${column}) SELECT 'delete', id, ${column} FROM ${table}
+       WHERE module_id = ? AND id IN (SELECT id FROM ${table}_fts_docsize)`,
+    ).run(moduleId);
   }
 
   #stmt(sql) {
@@ -371,7 +463,7 @@ export class BinaryIndexStore {
   replaceFunctionsBatch(moduleId, funcs, { batchSize = 50_000 } = {}) {
     this.#tx(() => {
       this.#stmt("UPDATE modules SET stage_l1 = 0 WHERE id = ?").run(moduleId);
-      if (this.#hasFunctionsFts) this.#stmt("DELETE FROM functions_fts WHERE module_id = ?").run(moduleId);
+      if (this.#hasFunctionsFts) this.#clearFts("functions", "name", moduleId);
       this.#stmt("DELETE FROM functions WHERE module_id = ?").run(moduleId);
     });
 
@@ -380,7 +472,7 @@ export class BinaryIndexStore {
       "INSERT INTO functions (module_id, rva, end_rva, size, name, name_source, is_external, sort_rank, lib_match) VALUES (?,?,?,?,?,?,?,?,?)",
     );
     const insFts = this.#hasFunctionsFts
-      ? this.#stmt("INSERT INTO functions_fts (rowid, module_id, fn_id, name) VALUES (?,?,?,?)")
+      ? this.#stmt("INSERT INTO functions_fts (rowid, name) VALUES (?,?)")
       : null;
 
     let namedCount = 0;
@@ -408,7 +500,7 @@ export class BinaryIndexStore {
         f.libMatch ? text(f.libMatch) : null,
       );
       if (insFts && (fullFts || isNamed)) {
-        insFts.run(lastInsertRowid, moduleId, lastInsertRowid, name);
+        insFts.run(lastInsertRowid, name);
       }
     });
 
@@ -443,14 +535,14 @@ export class BinaryIndexStore {
 
   replaceStringsBatch(moduleId, strings, { batchSize = 50_000 } = {}) {
     this.#tx(() => {
-      if (this.#hasStringsFts) this.#stmt("DELETE FROM strings_fts WHERE module_id = ?").run(moduleId);
+      if (this.#hasStringsFts) this.#clearFts("strings", "value", moduleId);
       this.#stmt("DELETE FROM strings WHERE module_id = ?").run(moduleId);
     });
     const ins = this.#stmt(
       "INSERT INTO strings (module_id, file_offset, rva, encoding, value) VALUES (?,?,?,?,?)",
     );
     const insFts = this.#hasStringsFts
-      ? this.#stmt("INSERT INTO strings_fts (rowid, module_id, string_id, value) VALUES (?,?,?,?)")
+      ? this.#stmt("INSERT INTO strings_fts (rowid, value) VALUES (?,?)")
       : null;
 
     this.#batch(strings, batchSize, (s) => {
@@ -463,7 +555,7 @@ export class BinaryIndexStore {
         value,
       );
       if (insFts && value.length >= 3) {
-        insFts.run(lastInsertRowid, moduleId, lastInsertRowid, value);
+        insFts.run(lastInsertRowid, value);
       }
     });
     this.#stmt("UPDATE modules SET string_count=?, updated_at=? WHERE id=?").run(strings.length, now(), moduleId);
@@ -552,10 +644,9 @@ export class BinaryIndexStore {
         const matchExpr = trigramMatch(q);
         if (matchExpr) {
           try {
-            const ftsSql = `FROM functions_fts ft JOIN functions f ON f.id = ft.rowid WHERE ft.functions_fts MATCH ? AND ft.module_id = ? AND f.module_id = ?${filterSql ? ` AND (${filterSql})` : ""} AND ${likeClause}`;
+            const ftsSql = `FROM functions_fts ft JOIN functions f ON f.id = ft.rowid WHERE ft.functions_fts MATCH ? AND f.module_id = ?${filterSql ? ` AND (${filterSql})` : ""} AND ${likeClause}`;
             const total = this.#stmt(`SELECT COUNT(*) AS n FROM (SELECT 1 ${ftsSql} LIMIT ?)`).get(
               matchExpr,
-              moduleId,
               moduleId,
               likePattern(q),
               LIKE_CAP,
@@ -565,7 +656,6 @@ export class BinaryIndexStore {
               total > 0
                 ? this.#stmt(`SELECT f.* ${ftsSql} ${order} LIMIT ? OFFSET ?`).all(
                     matchExpr,
-                    moduleId,
                     moduleId,
                     likePattern(q),
                     page.limit,
@@ -622,10 +712,9 @@ export class BinaryIndexStore {
       const matchExpr = trigramMatch(q);
       if (matchExpr) {
         try {
-          const ftsSql = `FROM strings_fts ft JOIN strings s ON s.id = ft.rowid WHERE ft.strings_fts MATCH ? AND ft.module_id = ? AND s.module_id = ? ${likeClause}`;
+          const ftsSql = `FROM strings_fts ft JOIN strings s ON s.id = ft.rowid WHERE ft.strings_fts MATCH ? AND s.module_id = ? ${likeClause}`;
           const total = this.#stmt(`SELECT COUNT(*) AS n FROM (SELECT 1 ${ftsSql} LIMIT ?)`).get(
             matchExpr,
-            moduleId,
             moduleId,
             likePattern(q),
             LIKE_CAP,
@@ -633,7 +722,6 @@ export class BinaryIndexStore {
           if (total > 0) {
             const items = this.#stmt(`SELECT s.* ${ftsSql} ORDER BY s.id ASC LIMIT ? OFFSET ?`).all(
               matchExpr,
-              moduleId,
               moduleId,
               likePattern(q),
               page.limit,
@@ -710,79 +798,15 @@ export class BinaryIndexStore {
   }
 
   getDecompileCache(cacheKey) {
-    const row = this.#stmt("SELECT * FROM decompile_cache WHERE cache_key = ?").get(text(cacheKey));
-    if (!row) return { hit: false, quarantined: false, failCount: 0, errorCode: null, code: "", meta: {} };
-    return {
-      hit: Boolean(row.code_zlib),
-      quarantined: row.quarantined === 1,
-      failCount: row.fail_count,
-      errorCode: row.error_code,
-      code: row.code_zlib ? zlib.inflateRawSync(Buffer.from(row.code_zlib)).toString("utf8") : "",
-      meta: parseJson(row.meta_json, {}),
-    };
+    return this.cache.get(cacheKey);
   }
 
-  putDecompileSuccess({
-    cacheKey,
-    moduleFingerprint = "",
-    rva = "",
-    analyzer = "ghidra",
-    analyzerVersion = "",
-    code = "",
-    meta = {},
-  }) {
-    const compressed = zlib.deflateRawSync(Buffer.from(String(code ?? ""), "utf8"));
-    this.#stmt(
-      `INSERT INTO decompile_cache
-         (cache_key, module_fingerprint, rva, analyzer, analyzer_version, code_zlib, meta_json, quarantined, fail_count, error_code, updated_at)
-       VALUES (?,?,?,?,?,?,?,0,0,NULL,?)
-       ON CONFLICT(cache_key) DO UPDATE SET
-         code_zlib=excluded.code_zlib, meta_json=excluded.meta_json,
-         quarantined=0, fail_count=0, error_code=NULL, updated_at=excluded.updated_at`,
-    ).run(
-      text(cacheKey),
-      text(moduleFingerprint),
-      text(rva),
-      text(analyzer),
-      text(analyzerVersion),
-      compressed,
-      JSON.stringify(meta ?? {}),
-      now(),
-    );
+  putDecompileSuccess(entry) {
+    this.cache.putSuccess(entry);
   }
 
-  recordDecompileFailure({
-    cacheKey,
-    moduleFingerprint = "",
-    rva = "",
-    analyzer = "ghidra",
-    analyzerVersion = "",
-    errorCode = "error",
-    meta = {},
-    quarantineThreshold = 2,
-  }) {
-    const row = this.#stmt(
-      `INSERT INTO decompile_cache
-         (cache_key, module_fingerprint, rva, analyzer, analyzer_version, meta_json, quarantined, fail_count, error_code, updated_at)
-       VALUES (?,?,?,?,?,?,?,1,?,?)
-       ON CONFLICT(cache_key) DO UPDATE SET
-         fail_count=decompile_cache.fail_count + 1,
-         quarantined=(CASE WHEN decompile_cache.fail_count + 1 >= ? THEN 1 ELSE 0 END),
-         error_code=excluded.error_code, meta_json=excluded.meta_json, updated_at=excluded.updated_at
-       RETURNING fail_count, quarantined`,
-    ).get(
-      text(cacheKey),
-      text(moduleFingerprint),
-      text(rva),
-      text(analyzer),
-      text(analyzerVersion),
-      JSON.stringify(meta ?? {}),
-      flag(1 >= quarantineThreshold),
-      text(errorCode),
-      now(),
-      quarantineThreshold,
-    );
-    return { failCount: row.fail_count, quarantined: row.quarantined === 1, errorCode: text(errorCode) };
+  recordDecompileFailure(entry) {
+    return this.cache.recordFailure(entry);
   }
 
   markStageL2(moduleId) {
@@ -952,11 +976,8 @@ export class BinaryIndexStore {
   }
 
   close() {
-    this.#statements.clear();
-    try {
-      this.#db.close();
-    } catch {
-      // already closed
-    }
+    this.#closeIndex();
+    this.#cache?.close();
+    this.#cache = null;
   }
 }

@@ -62,3 +62,35 @@ fn memory_ceiling_and_spawn_errors_are_visible() {
     // Windows counts the refused 50 MB allocation in the peak.
     assert!(r["peakJobMemoryBytes"].as_u64().unwrap() < 360 << 20);
 }
+
+#[test]
+fn two_hundred_forced_cancels_leave_no_orphans() {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut times = Vec::new();
+    for round in 0..200 {
+        // cmd and ping both hold the write end of our pipe, so end-of-file proves that the whole tree is gone.
+        let mut guard = Command::new(EXE)
+            .args(["guard", "--timeout-ms", "60000", "--", "cmd.exe", "/d", "/c", "ping -n 60 127.0.0.1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut out = guard.stdout.take().unwrap();
+        let mut buffer = [0; 256];
+        assert!(out.read(&mut buffer).unwrap() > 0, "ping did not start in round {round}");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while out.read(&mut buffer).is_ok_and(|n| n > 0) {}
+            let _ = tx.send(());
+        });
+        let started = Instant::now();
+        guard.kill().unwrap();
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or_else(|_| panic!("orphan left in round {round}"));
+        times.push(started.elapsed().as_millis());
+        guard.wait().unwrap();
+    }
+    times.sort_unstable();
+    println!("cancel ms: median {}, p95 {}, max {}", times[100], times[190], times[199]);
+    assert!(times[190] <= 200, "p95 {} ms", times[190]);
+}

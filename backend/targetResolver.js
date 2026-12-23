@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -8,7 +9,7 @@ import { Il2CppIndex } from "./il2cppParser.js";
 import { BinaryIndexStore } from "./binaryIndexStore.js";
 import { hasClrHeader, inspectPeBinary } from "./peInspector.js";
 import { discoverSuiteBinaries, indexNativeSuite } from "./suiteIndexer.js";
-import { canIndexWithCore, indexModuleL2, inspectPe, isReaCoreAvailable } from "./reaCoreBridge.js";
+import { canIndexWithCore, checkDatabase, indexModuleL2, inspectPe, isReaCoreAvailable } from "./reaCoreBridge.js";
 import { discoverAsarNativeAddons } from "./jsBundleIndexer.js";
 import { extractGoPclntab, extractRustMetadata } from "./nativeSymbols.js";
 import { inspectFlutterAot, inspectHermesBytecode, mergeMultiDex } from "./dexFastPass.js";
@@ -417,6 +418,7 @@ export class TargetSession {
         result = await job.done;
         if (signal.aborted) return { ok: false, cancelled: true };
         if (!result.ok) {
+          this.binaryIndexStore.noteError(result.reason);
           target.limitations = [
             ...(target.limitations || []).filter((l) => l.code !== "l2_failed"),
             { code: "l2_failed", severity: "warning", message: `${path.basename(mod.path)} L2 indeksi kurulamadı: ${result.reason}` },
@@ -445,19 +447,32 @@ export class TargetSession {
     return this.binaryIndexStore;
   }
 
+  /** Her hedefin indeksi ayrı dosyadadır; suite klasörü yolundan, tek dosya içeriğinden tanınır. */
+  async _openIndexStore(key) {
+    const store = this._ensureIndexStore();
+    await store.openTarget(key, isReaCoreAvailable() ? { check: checkDatabase } : {});
+    return store;
+  }
+
   queryExplorerItems({ query = "", offset = 0, limit = 150, filter = "all" } = {}) {
     const target = this.activeTarget;
     if (!target) {
       return { items: [], total: 0, offset: 0, limit, hasMore: false, coverage: null, limitations: [] };
     }
     if (target.indexModuleId && this.binaryIndexStore) {
-      const res = this.binaryIndexStore.queryExplorerItems({
-        moduleId: target.indexModuleId,
-        query,
-        offset,
-        limit,
-        filter,
-      });
+      let res;
+      try {
+        res = this.binaryIndexStore.queryExplorerItems({
+          moduleId: target.indexModuleId,
+          query,
+          offset,
+          limit,
+          filter,
+        });
+      } catch (err) {
+        this.binaryIndexStore.noteError(err);
+        throw err;
+      }
       return {
         ...res,
         labels: res.items.map((it) => it.displayLabel),
@@ -1224,7 +1239,8 @@ export class TargetSession {
 
   async openNativeSuite(_settings, detected) {
     this.onProgress(`Çok modüllü Windows uygulama klasörü taranıyor: ${path.basename(detected.path)}...`);
-    const store = this._ensureIndexStore();
+    const dirKey = crypto.createHash("sha256").update(path.resolve(detected.path).toLowerCase()).digest("hex");
+    const store = await this._openIndexStore(`suite-${dirKey.slice(0, 16)}`);
     const suite = await indexNativeSuite({
       dirPath: detected.path,
       indexStore: store,
@@ -1457,7 +1473,7 @@ export class TargetSession {
       }
 
       try {
-        const store = this._ensureIndexStore();
+        const store = await this._openIndexStore(peInfo.quickFingerprint);
         const mod = store.upsertModule({
           path: detected.path,
           displayName: path.basename(detected.exePath || detected.path),
@@ -1483,6 +1499,7 @@ export class TargetSession {
         coverage = store.getModuleCoverage(mod.id);
       } catch (err) {
         if (this.l2AbortController?.signal.aborted) throw err;
+        this.binaryIndexStore?.noteError(err);
         indexModuleId = null;
         coverage = null;
         warnings.push({

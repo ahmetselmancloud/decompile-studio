@@ -1,7 +1,7 @@
 // REA Studio — rea-core.exe (Rust) köprüsü.
 // Her çağrı spawnGuardedProcess ile bellek/süre tavanı altında ayrı süreçte çalışır.
 
-import { REA_CORE_MISSING, resolveReaCore, spawnGuardedProcess } from "./workerGuard.js";
+import { locateReaCore, resolveReaCore, spawnGuardedProcess } from "./workerGuard.js";
 
 const LINE_LIMIT = 1024 * 1024;
 
@@ -14,8 +14,8 @@ function failure(run) {
 }
 
 async function runCore(args, opts) {
-  const core = resolveReaCore();
-  if (!core) throw new Error(REA_CORE_MISSING);
+  const { path: core, error } = locateReaCore();
+  if (!core) throw new Error(error);
   return await spawnGuardedProcess(core, args, { memoryLimitMb: 4096, ...opts });
 }
 
@@ -37,6 +37,11 @@ export async function inspectPe(filePath, { maxFunctions = 4000, signal = null }
 export async function disassembleFunction(filePath, rva, { size = null, signal = null } = {}) {
   const hex = typeof rva === "number" ? `0x${rva.toString(16)}` : String(rva);
   return await runJson(["disasm", filePath, "--rva", hex, ...(size ? ["--size", String(size)] : [])], { signal });
+}
+
+/** Denetlenemeyen dosya (zaman aşımı vb.) hasarlı sayılmaz: silmek indeksi boşuna yeniden kurdurur. */
+export async function checkDatabase(dbPath) {
+  return (await runJson(["check-db", dbPath], { timeoutMs: 120_000 })).intact !== false;
 }
 
 /** L1 (gerekirse) + L2 indeksini doğrudan SQLite'a yazar; onEvent NDJSON olaylarını alır. `stage: "l1"` L1'de durur. */
@@ -78,7 +83,7 @@ export async function indexModuleL2({
     },
   });
   if (run.aborted) return { ok: false, cancelled: true };
-  return last ?? { ok: false, reason: failure(run) };
+  return last ? { ...last, peakMemoryBytes: run.peakMemoryBytes } : { ok: false, reason: failure(run) };
 }
 
 /** Yan süreç yalnızca diskteki veritabanına yazabilir. */

@@ -7,7 +7,8 @@ const SEED_COUNT = 15;
 const CHANNEL_LIMIT = 100;
 const STRING_LIMIT = 40;
 const XREF_LIMIT = 5000;
-const WEIGHTS = Object.freeze({ fnLexical: 1.0, stringXref: 1.35, linkMatch: 0.75, graphHop: 0.9 });
+// exactString diğer kanalların toplamını geçer: tam cümle eşleşmesi hep öndedir.
+const WEIGHTS = Object.freeze({ exactString: 4, fnLexical: 1.0, stringXref: 1.35, linkMatch: 0.75, graphHop: 0.9 });
 
 const DICTIONARY = [
   [/\b(ag\b|agi|internet|senkron|esitle|sync|http|socket|soket|baglanti|sunucu|network)/, ["sync", "http", "socket", "connect", "request"]],
@@ -131,7 +132,13 @@ export async function hybridRetrieve({
     const lists = await perTerm(
       async (term) => (await indexStore.searchStrings({ moduleId, query: term, offset: 0, limit: STRING_LIMIT }))?.items,
     );
-    const strings = new Map(lists.flat().filter((s) => validRva(s.rva)).map((s) => [Number(s.rva), s.value]));
+    // Mesajın tamamı sorulduysa onu birebir içeren dizge, tek tek geçen kelimelerden önce gelir.
+    const phrase = String(query ?? "").trim();
+    const exact = /\s/.test(phrase)
+      ? ((await indexStore.searchStrings({ moduleId, query: phrase, offset: 0, limit: STRING_LIMIT }))?.items ?? [])
+      : [];
+    const exactRvas = new Set(exact.map((s) => Number(s.rva)));
+    const strings = new Map([...exact, ...lists.flat()].filter((s) => validRva(s.rva)).map((s) => [Number(s.rva), s.value]));
     if (!strings.size || typeof indexStore.getStringXrefCallers !== "function") return [];
     const rows = (await indexStore.getStringXrefCallers(moduleId, [...strings.keys()], XREF_LIMIT)) ?? [];
     if (rows.length >= XREF_LIMIT) {
@@ -155,6 +162,7 @@ export async function hybridRetrieve({
       for (const [rva, row] of callers) {
         const fn = functions.get(rva) ?? { rva, name: row.fnName, score: 0, matched: [] };
         fn.score += idf * (row.fnStringRefCount > 50 ? 0.35 : 1);
+        fn.exact ||= exactRvas.has(strRva);
         fn.matched.push({ rva: strRva, value: strings.get(strRva), idf });
         functions.set(rva, fn);
       }
@@ -180,6 +188,7 @@ export async function hybridRetrieve({
   lexical.forEach((item, i) => addRank("fnLexical", item.rva, i + 1, item));
   xrefs.forEach((fn, i) => {
     const c = addRank("stringXref", fn.rva, i + 1, fn);
+    if (fn.exact) c.ranks.exactString = 1;
     c.matchedStrings = fn.matched
       .sort((a, b) => b.idf - a.idf)
       .slice(0, 5)

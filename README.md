@@ -9,9 +9,9 @@
 <p>
   <a href="https://github.com/ahmetselmancloud/rea-studio/releases/latest"><img src="https://img.shields.io/badge/version-1.5.0-27272c?style=flat-square" alt="Version 1.5.0" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4?style=flat-square" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron 35" />
+  <img src="https://img.shields.io/badge/Electron-45-47848F?style=flat-square" alt="Electron 45" />
   <img src="https://img.shields.io/badge/Node.js-20%2B-339933?style=flat-square" alt="Node 20+" />
-  <img src="https://img.shields.io/badge/tests-202%20passing-3fb950?style=flat-square" alt="202 passing tests" />
+  <img src="https://img.shields.io/badge/tests-213%20passing-3fb950?style=flat-square" alt="213 passing tests" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -154,11 +154,11 @@ npm run package
 
 ## Tech Stack
 
-- **Shell:** Electron 35
+- **Shell:** Electron 45
 - **Runtime:** Node.js 20+ (ESM, `node:sqlite`)
 - **Agent tooling:** `rea-agents` MCP (207 tools)
 - **Storage:** SQLite + FTS5
-- **Quality:** 202 automated tests (`npm test`)
+- **Quality:** 213 automated tests (`npm test`), 60-question ground-truth eval (`npm run eval`)
 
 ## Security & Privacy
 

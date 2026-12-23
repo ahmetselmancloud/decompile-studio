@@ -8,9 +8,10 @@ mod scan;
 use serde_json::json;
 use std::collections::HashMap;
 
-const USAGE: &str = "rea-core guard --memory-mb <N> --timeout-ms <N> [--cwd <dir>] -- <cmd> [args...]
+const USAGE: &str = "rea-core guard --memory-mb <N> --timeout-ms <N> [--cwd <dir>] [--stdin] -- <cmd> [args...]
 rea-core inspect-pe <path> [--max-functions <N>]
-rea-core index-l2 <path> --db <sqlite> --module-id <id> [--max-code-mb <N>] [--max-strings <N>] [--stage l1|l2]
+rea-core index-l2 <path> --db <sqlite> --module-id <id> [--max-code-mb <N>] [--max-strings <N>] [--stage l1|l2] [--chunk-kb <N>]
+rea-core check-db <sqlite>
 rea-core disasm <path> --rva <hex> [--size <bytes>]";
 
 struct Args {
@@ -47,13 +48,14 @@ fn dispatch(command: &str, argv: &[String]) -> Result<(), String> {
             println!("{}", inspect::run(&a.path, max)?);
         }
         "index-l2" => {
-            let a = Args::parse(argv, &["--db", "--module-id", "--max-code-mb", "--max-strings", "--stage"])?;
+            let a = Args::parse(argv, &["--db", "--module-id", "--max-code-mb", "--max-strings", "--stage", "--chunk-kb"])?;
             index::run(&index::Options {
                 db: a.flags.get("--db").ok_or("--db gerekli")?.clone(),
                 module_id: a.number("--module-id")?.ok_or("--module-id gerekli")? as i64,
                 max_code_mb: a.number("--max-code-mb")?.unwrap_or(0),
                 max_strings: a.number("--max-strings")?.unwrap_or(2_000_000) as usize,
                 l1_only: a.flags.get("--stage").is_some_and(|s| s == "l1"),
+                chunk_bytes: a.number("--chunk-kb")?.map_or(scan::CHUNK_BYTES, |kb| kb.max(1) << 10),
                 path: a.path,
             })?;
         }
@@ -62,6 +64,10 @@ fn dispatch(command: &str, argv: &[String]) -> Result<(), String> {
             let rva = a.flags.get("--rva").ok_or("--rva gerekli")?;
             let rva = u32::from_str_radix(rva.trim_start_matches("0x"), 16).map_err(|_| format!("--rva hex olmalı: {rva}"))?;
             println!("{}", disasm::run(&a.path, rva, a.number("--size")?.map(|n| n.min(u32::MAX as u64) as u32))?);
+        }
+        "check-db" => {
+            let a = Args::parse(argv, &[])?;
+            println!("{}", json!({ "ok": true, "intact": index::quick_check(&a.path) }));
         }
         _ => return Err(USAGE.into()),
     }

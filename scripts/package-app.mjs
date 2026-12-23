@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
@@ -55,6 +56,8 @@ if (!fs.existsSync(exePath)) {
 const binDir = path.join(appDir, "resources", "bin");
 fs.mkdirSync(binDir, { recursive: true });
 fs.copyFileSync(CORE_EXE, path.join(binDir, "rea-core.exe"));
+const coreHash = crypto.createHash("sha256").update(fs.readFileSync(CORE_EXE)).digest("hex");
+fs.writeFileSync(path.join(binDir, "rea-core.sha256"), `${coreHash}  rea-core.exe\n`);
 
 // Kullanıcı verileri (sohbetler, projeler, kanıtlar) %APPDATA%\REA Studio
 // altında tutulur; yeniden paketleme bu verilere dokunmaz.

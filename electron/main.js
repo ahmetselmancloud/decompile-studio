@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, shell } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,14 +10,17 @@ import {
   saveSettings,
   WORKSPACE_DIR,
 } from "../config/defaults.js";
+import { ASSET_SCHEME, serveAsset } from "../backend/assetProtocol.js";
 import { LlamaManager } from "../backend/llamaManager.js";
 import { listCliModels } from "../backend/cliBridge.js";
-import { wrapUntrustedData } from "../backend/contextGuard.js";
+import { revealInvisible, wrapUntrustedData } from "../backend/contextGuard.js";
 import { buildRebuildSpecPrompt, isEvidenceAllowedInCleanRoom, runRebuildWithCli, writeSpecFile } from "../backend/rebuildEngine.js";
 import { PlanStore, buildDefaultPlan, buildPlanPrompt, parsePlanJson } from "../backend/investigationPlan.js";
 import { ReaClientManager } from "../backend/reaClient.js";
 import { listRunningPcApps, TargetSession, unwrapReaData } from "../backend/targetResolver.js";
 import { BinaryIndexStore } from "../backend/binaryIndexStore.js";
+import { locateReaCore } from "../backend/workerGuard.js";
+import { closeGhidraServers } from "../backend/ghidraServer.js";
 import { callees, normalizeXrefs, referencedStrings } from "../backend/xrefAnalysis.js";
 import { extractConstants } from "../backend/constExtractor.js";
 import { configNumbersToEvidence, extractConfigNumbers } from "../backend/configExtractor.js";
@@ -47,6 +50,10 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: ASSET_SCHEME, privileges: { standard: true, secure: true, corsEnabled: true } },
+]);
 
 let mainWindow = null;
 let currentSettings = loadSettings();
@@ -79,7 +86,9 @@ const reaClient = new ReaClientManager(
   (status) => emitToUi("rea:status", status),
 );
 
-const binaryIndexStore = new BinaryIndexStore();
+const binaryIndexStore = new BinaryIndexStore({
+  cacheMaxBytes: currentSettings.decompileCacheMaxMb * 1024 ** 2,
+});
 
 const targetSession = new TargetSession(
   reaClient,
@@ -202,6 +211,22 @@ const orchestrator = new AgentOrchestrator({
   reaClient,
   targetSession,
   codeStore,
+  approveTool: async ({ toolName, args, canRemember }) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { approved: false };
+    const { response, checkboxChecked } = await dialog.showMessageBox(mainWindow, {
+      type: "warning",
+      title: "Araç onayı",
+      message: `Model '${toolName}' aracını çalıştırmak istiyor.`,
+      detail:
+        `Bu turda hedef verisi okundu; istek o verideki bir metinden kaynaklanıyor olabilir.\n\n` +
+        revealInvisible(JSON.stringify(args, null, 2)).slice(0, 1500),
+      buttons: ["Reddet", "İzin ver"],
+      defaultId: 0,
+      cancelId: 0,
+      ...(canRemember ? { checkboxLabel: "Bu aracı bu tur boyunca yeniden sorma" } : {}),
+    });
+    return { approved: response === 1, remember: checkboxChecked };
+  },
 });
 
 // Uzun işler (Ghidra, OCR, web) arayüzü kilitlemeden burada çalışır; her olay
@@ -450,7 +475,24 @@ app.whenReady().then(() => {
   } catch (err) {
     console.error("[KALICILIK] Son proje yüklenemedi:", err);
   }
+  const assetRoots = { workspaceDir: WORKSPACE_DIR, uiAssetsDir: path.join(PROJECT_ROOT, "ui", "assets") };
+  protocol.handle(ASSET_SCHEME, (request) => serveAsset(request.url, assetRoots));
   createWindow();
+  const core = locateReaCore();
+  if (core.error) {
+    dialog.showMessageBox(mainWindow, { type: "error", title: "Analiz çekirdeği kullanılamıyor", message: core.error });
+  }
+  const { recovery } = studioSession.store;
+  if (recovery) {
+    dialog.showMessageBox(mainWindow, {
+      type: "warning",
+      title: "Proje dosyası hasarlıydı",
+      message: recovery.restoredFrom
+        ? "Proje verisi son sağlam günlük yedekten geri yüklendi. Yedekten sonraki değişiklikler eksik olabilir."
+        : "Sağlam yedek bulunamadı; boş bir proje dosyası açıldı.",
+      detail: `Hasarlı dosya saklandı: ${recovery.damagedPath}`,
+    });
+  }
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -476,6 +518,11 @@ app.on("before-quit", async (event) => {
     // ignore
   }
   try {
+    await closeGhidraServers();
+  } catch {
+    // ignore
+  }
+  try {
     await reaClient.close();
   } catch {
     // ignore
@@ -487,6 +534,7 @@ app.on("before-quit", async (event) => {
   }
   try {
     studioSession.close();
+    binaryIndexStore.close();
   } catch {
     // ignore
   }
