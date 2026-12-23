@@ -7,7 +7,7 @@
 **A Windows reverse engineering workbench where every AI claim has to point at evidence.**
 
 <p>
-  <a href="https://github.com/ahmetselmancloud/rea-studio/releases/latest"><img src="https://img.shields.io/badge/version-1.5.0-27272c?style=flat-square" alt="Version 1.5.0" /></a>
+  <a href="https://github.com/ahmetselmancloud/rea-studio/releases/latest"><img src="https://img.shields.io/badge/version-1.6.0-27272c?style=flat-square" alt="Version 1.6.0" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4?style=flat-square" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Electron-45-47848F?style=flat-square" alt="Electron 45" />
   <img src="https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square" alt="Node 22.13+" />
@@ -15,7 +15,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square" alt="MIT License" /></a>
 </p>
 
-### [**Download for Windows (v1.5.0)**](https://github.com/ahmetselmancloud/rea-studio/releases/latest)
+### [**Download for Windows (v1.6.0)**](https://github.com/ahmetselmancloud/rea-studio/releases/latest)
 
 [What's New](#whats-new-in-v16) · [Features](#features) · [Quick Start](#quick-start) · [LLM Backends](#llm-backends) · [Supported Targets](#supported-targets) · [Shortcuts](#keyboard-shortcuts) · [Security & Privacy](#security--privacy)
 
@@ -59,8 +59,6 @@ REA Studio is a Windows desktop workbench for understanding software you are all
 The interface is built as a calm, minimalist Windows desktop application: an integrated frameless titlebar with theme-matched window controls, collapsible Target (`Ctrl+B`) and Inspector panels, a 2-segment **Deep / Clean Room** mode switcher, a unified Engine Status popover, **3 visual themes** (*Obsidian Dark*, *Light*, *Warm Sand*) with an optional frosted transparent sidebar, and automatic external tool detection & release update checking.
 
 ## What's New in v1.6
-
-v1.6 is available from source; the packaged download above is still v1.5.0.
 
 - **`rea-core.exe` (Rust):** PE parsing, indexing and disassembly run in a separate, memory-limited process. On a 365 MB `msedge.dll` it indexes about 4.7 million references while the UI thread never blocks for more than 26 ms.
 - **Checked against objdump:** calls, import calls, tail calls and leaf functions match `objdump` exactly on the first 512 KB of code in 8 test binaries.
@@ -146,7 +144,7 @@ Six backend categories, configured from Settings.
 
 ### Option A: Download the release
 
-1. Download `REA-Studio-v1.5.0-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/rea-studio/releases/latest).
+1. Download `REA-Studio-v1.6.0-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/rea-studio/releases/latest).
 2. Extract the archive.
 3. Run `REA Studio.exe`. The build is not code-signed, so Windows SmartScreen may warn you.
 
