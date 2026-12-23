@@ -17,7 +17,7 @@ import {
   readDirectoryTextFile,
 } from "../backend/codeExtractor.js";
 import { TargetSession, unwrapReaData } from "../backend/targetResolver.js";
-import { AgentOrchestrator, getToolsForTarget } from "../backend/agentOrchestrator.js";
+import { AgentOrchestrator, getToolsForTarget, loopStart } from "../backend/agentOrchestrator.js";
 import {
   LlamaManager,
   buildExternalHeaders,
@@ -113,6 +113,7 @@ import {
 } from "../backend/modelProfiles.js";
 import {
   embeddedModelAlias,
+  isSmallModel,
   isStrataSettings,
   llamaBackendLabel,
   modelDisplayName,
@@ -3950,6 +3951,34 @@ await testAsync("Strata sohbet isteğinde reasoning_effort gönderilir, llama.cp
       emit: () => {},
     });
     assert.equal(bodies[1].reasoning_effort, "medium");
+
+    const tools = [{ type: "function", function: { name: "search_files", parameters: {} } }];
+    for (const engineMode of ["embedded", "external"]) {
+      await orch._callModelStream({ baseUrl, modelId: "m", settings: { engineMode }, messages: [{ role: "user", content: "x" }], tools, emit: () => {}, forceTool: true });
+    }
+    assert.deepEqual(bodies.slice(2).map((b) => b.tool_choice), ["required", "auto"]);
+
+    const chunks = ["Bakalım. ", '{"name":"search_files","arguments":{"query":"x"}}', " Sonuç: uydurma"];
+    const served = [];
+    const live = http.createServer(async (_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      for (const content of chunks) {
+        if (res.destroyed) return;
+        served.push(content);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      res.end();
+    });
+    await new Promise((r) => live.listen(0, "127.0.0.1", r));
+    const cut = await orch._callModelStream({ baseUrl: `http://127.0.0.1:${live.address().port}`, modelId: "m", settings: { engineMode: "embedded" }, messages: [{ role: "user", content: "x" }], tools, emit: () => {} });
+    live.closeAllConnections();
+    live.close();
+    assert.equal(cut.toolCalls.length, 1);
+    assert.equal(cut.content, "Bakalım.", "çağrıdan sonra uydurulan sonuç alınmaz");
+    const line = "Bu fonksiyon hakkında daha fazla bilgi için XREF adreslerini incelemek gerekir, sonra devam. ";
+    assert.equal(loopStart(line.repeat(3)), -1);
+    assert.equal(loopStart(`Giriş. ${line.repeat(4)}`), `Giriş. ${line}`.length);
   } finally {
     await new Promise((r) => server.close(r));
   }
@@ -3987,6 +4016,12 @@ test("CLI sağlayıcı tanımları ve prompt/tool-call ayrıştırıcı doğru �
   assert.match(prompt, /\[SYSTEM\]/);
   assert.match(prompt, /\[USER\]/);
   assert.match(prompt, /search_classes/);
+  const second = buildCliPrompt(
+    [{ role: "assistant", content: null, tool_calls: [{ function: { name: "search_classes", arguments: '{"query":"Offer"}' } }] }],
+    [{ function: { name: "search_classes", parameters: { required: ["query"] } } }],
+  );
+  assert.match(second, /"required":\["query"\]/, "model parametre adlarını görmeli");
+  assert.deepEqual(parseCliToolCalls(second).toolCalls[0].function, { name: "search_classes", arguments: '{"query":"Offer"}' }, "önceki çağrı geçmişte kalmalı");
 
   const parsed = parseCliToolCalls(
     'Kontrol ediyorum.\n```tool_call\n{"name":"search_classes","arguments":{"query":"Offer"}}\n```\n',
@@ -3995,6 +4030,44 @@ test("CLI sağlayıcı tanımları ve prompt/tool-call ayrıştırıcı doğru �
   assert.equal(parsed.toolCalls.length, 1);
   assert.equal(parsed.toolCalls[0].function.name, "search_classes");
   assert.deepEqual(JSON.parse(parsed.toolCalls[0].function.arguments), { query: "Offer" });
+});
+
+test("küçük model ayrımı motora değil modelin boyutuna bakar", () => {
+  const embedded = (modelPath) => isSmallModel({ engineMode: "embedded", modelPath });
+  assert.equal(embedded("D:/m/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf"), true);
+  assert.equal(embedded("D:/m/Llama-3.3-70B-Instruct-Q4_K_M.gguf"), false);
+  assert.equal(embedded("D:/m/Qwen3-30B-A3B-Q4.gguf"), false);
+  assert.equal(isSmallModel({ engineMode: "external" }, "llama3.1:8b"), true);
+  assert.equal(isSmallModel({ engineMode: "external" }, "sonnet"), false);
+  assert.equal(isSmallModel({ engineMode: "cli", cliModel: "x-7b" }), false);
+});
+
+await testAsync("örnekleme ayarını reddeden bulut modeli o alanlar olmadan yeniden denenir", async () => {
+  const bodies = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c)).on("end", () => {
+      bodies.push(JSON.parse(raw));
+      if (bodies.length === 1) {
+        res.writeHead(400).end('{"error":"Unsupported parameter: max_tokens. Use max_completion_tokens instead."}');
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/event-stream" }).end('data: {"choices":[{"delta":{"content":"tamam"}}]}\n\ndata: [DONE]\n\n');
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+    const orch = new AgentOrchestrator({ llamaManager: fakeLlama(baseUrl), reaClient: fakeRea({}), targetSession: new TargetSession(fakeRea({})), codeStore: new CodeEvidenceStore() });
+    const turn = await orch._callModelStream({ baseUrl, modelId: "m", settings: { engineMode: "external", externalBaseUrl: baseUrl }, messages: [{ role: "user", content: "x" }], tools: [], emit: () => {} });
+    assert.equal(turn.content, "tamam");
+    assert.equal(bodies.length, 2);
+    assert.ok(bodies[1].max_completion_tokens > 0);
+    for (const key of ["temperature", "top_p", "presence_penalty", "max_tokens"]) assert.equal(key in bodies[1], false, key);
+  } finally {
+    server.close();
+  }
+  assert.equal(buildExternalHeaders({ engineMode: "external", externalBaseUrl: "https://api.anthropic.com/v1", externalApiKey: "k" })["x-api-key"], "k");
 });
 
 await testAsync("runCliCompletion stdin üzerinden prompt alır ve stdout'u stream eder", async () => {
@@ -4062,7 +4135,7 @@ await testAsync("listCliModels OpenCode canlı çıktısını ve diğer CLI öna
   assert.ok(claude.models.includes("sonnet"));
   const gemini = await listCliModels({ cliProvider: "gemini" });
   assert.equal(gemini.ok, true);
-  assert.ok(gemini.models.includes("gemini-2.5-pro"));
+  assert.ok(gemini.models.includes("pro"));
 });
 
 // ---------------------------------------------------------------------------
@@ -4233,19 +4306,19 @@ test("İnceleme Planı alt sohbetleri doğru threadId/activeThreadId kontratın�
   assert.match(rendererSrc, /(?:api|apiRef\(\))\.cancelJob\(/);
 });
 
-test("Appearance 3 tema (dark/light/warm), saydam kenar çubuğu ve .code-item-row stilleri bağlıdır", () => {
+test("Appearance 3 tema (dark/light/warm) ve .code-item-row stilleri bağlıdır", () => {
   const htmlSrc = fs.readFileSync(path.join(ROOT, "ui", "index.html"), "utf8");
   assert.match(htmlSrc, /data-theme-choice="dark"/);
   assert.match(htmlSrc, /data-theme-choice="light"/);
   assert.match(htmlSrc, /data-theme-choice="warm"/);
-  assert.match(htmlSrc, /id="chkTransparentSidebar"/);
+  // Etkisi olmayan ayarlar geri gelmesin.
+  assert.doesNotMatch(htmlSrc, /chkTransparentSidebar|btnUiAdvanced|set(?:Extractor|Explainer)(?:Model|Context)/);
   assert.match(htmlSrc, /id="appDialogModal"/);
 
   const cssSrc = fs.readFileSync(path.join(ROOT, "ui", "styles.css"), "utf8");
   assert.match(cssSrc, /\.code-item-row/);
   assert.match(cssSrc, /data-theme="light"/);
   assert.match(cssSrc, /data-theme="warm"/);
-  assert.match(cssSrc, /sidebar-transparent/);
   assert.match(cssSrc, /left-panel-collapsed/);
 });
 
@@ -4604,7 +4677,7 @@ await testAsync("runCliCompletion CLI'yı boş geçici klasörde ve en kısıtl�
     `import fs from "node:fs";
 process.stdin.resume();
 process.stdin.on("end", () => console.log(JSON.stringify({ cwd: process.cwd(), files: fs.readdirSync("."), args: process.argv.slice(2),
-  config: fs.existsSync("opencode.json") ? JSON.parse(fs.readFileSync("opencode.json", "utf8")) : null })));`,
+  config: JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || "null") })));`,
   );
   const call = async (cliProvider) => {
     const r = await runCliCompletion({
@@ -4623,8 +4696,15 @@ process.stdin.on("end", () => console.log(JSON.stringify({ cwd: process.cwd(), f
   has((await call("codex")).args, "--sandbox", "read-only");
   has((await call("gemini")).args, "--approval-mode", "plan");
   const opencode = await call("opencode");
-  assert.deepEqual(opencode.files, ["opencode.json"]);
-  assert.deepEqual(opencode.config.permissions, [{ action: "*", resource: "*", effect: "deny" }]);
+  assert.ok(opencode.config.policies.some((p) => p.action === "tool.use" && p.resource === "*" && p.effect === "deny"));
+  assert.ok(opencode.config.policies.every((p) => p.effect === "deny"));
+  const old = path.join(TMP, "opencode-old.cmd");
+  fs.writeFileSync(old, "@echo 1.4.0");
+  await assert.rejects(
+    runCliCompletion({ settings: { engineMode: "cli", cliProvider: "opencode", cliBinaryPath: old }, messages: [] }),
+    /OpenCode 2 veya yenisi/,
+    "kilidi tanımayan sürüm çalıştırılmaz",
+  );
 
   for (let i = 0; i < 30 && fs.existsSync(claude.cwd); i++) await new Promise((r) => setTimeout(r, 100));
   assert.equal(fs.existsSync(claude.cwd), false, "geçici klasör silinmeli");
@@ -4762,6 +4842,13 @@ if (process.platform === "win32") {
       });
       const xrefs = await orch.executeTool({}, "get_xrefs", { address: pair[1] });
       assert.ok(xrefs.references.some((r) => r.from_address === pair[0]));
+      const data = target.peInfo.sections.find((s) => s.name === ".rdata");
+      await assert.rejects(
+        orch.executeTool({}, "decompile_function", { procedure: `0x${(data.virtualAddress + 16).toString(16)}` }),
+        /kod değil, veri adresi/,
+      );
+      const opened = await orch.executeTool({}, "decompile_function", { procedure: pair[0] });
+      assert.ok(opened.pseudocode.includes(pair[0]));
       const dis = await disassembleFunction(exe, Number.parseInt(pair[0], 16));
       assert.ok(dis.instructions.length > 0);
     } finally {
@@ -5115,6 +5202,79 @@ await testAsync("araç onayı: veri okunmadan serbest, okununca onaylı; tur boy
   assert.match(mainSrc, /buttons: \[tr\("Reddet"\), tr\("İzin ver"\)\],\s*defaultId: 0,\s*cancelId: 0/);
 });
 
+await testAsync("inceleme derinliği soru başına adım sınırını değiştirir; bilinmeyen değer normal sayılır", async () => {
+  const steps = async (researchDepth, limits) => {
+    const session = new TargetSession(fakeRea({}));
+    session.activeTarget = fakeTarget(["a.js"]);
+    const orch = new AgentOrchestrator({
+      llamaManager: fakeLlama("http://127.0.0.1:1/v1"),
+      reaClient: session.rea,
+      targetSession: session,
+      codeStore: new CodeEvidenceStore(),
+      limits,
+    });
+    orch.executeTool = async (_s, _n, args) => ({ path: args.file_path, content: `kod ${args.file_path}` });
+    let calls = 0;
+    orch._callModelStream = async ({ tools }) => {
+      if (!tools?.length) return { content: "özet", toolCalls: [] };
+      calls++;
+      return { content: "", toolCalls: [{ id: `t${calls}`, function: { name: "read_source_file", arguments: JSON.stringify({ file_path: `f${calls}.js` }) } }] };
+    };
+    await orch.runChatTurn({ settings: { researchDepth }, history: [], userMessage: "soru", emit: () => {} });
+    return calls;
+  };
+  assert.deepEqual([await steps("quick"), await steps("normal"), await steps("deep"), await steps("x"), await steps("deep", { maxSteps: 2 })], [3, 6, 14, 6, 2]);
+
+  const session = new TargetSession(fakeRea({}));
+  session.activeTarget = fakeTarget(["a.js"]);
+  const orch = new AgentOrchestrator({ llamaManager: fakeLlama("http://127.0.0.1:1/v1"), reaClient: session.rea, targetSession: session, codeStore: new CodeEvidenceStore() });
+  orch.executeTool = async () => ({ content: "kod" });
+  const open = (n) => ({ content: "", toolCalls: [{ id: `o${n}`, function: { name: "read_source_file", arguments: `{"file_path":"${n}.js"}` } }] });
+  const script = [open(1), { content: "Taslak yanıt.", toolCalls: [] }, open(2), { content: "İkinci taslak.", toolCalls: [] }, { content: "Son yanıt.", toolCalls: [] }];
+  let turn = 0;
+  orch._callModelStream = async () => script[turn++];
+  const text = await orch.runChatTurn({ settings: { researchDepth: "deep" }, history: [], userMessage: "soru", emit: () => {} });
+  assert.equal(turn, 5, "araç çalıştırmadan yinelenen yanıt kabul edilir");
+  assert.equal(text, "Son yanıt.");
+});
+
+await testAsync("plan yazıp duran model: araç zorlanır, boş özet bulgularla yeniden sorulur, olmazsa açıkça söylenir", async () => {
+  const toolCall = { content: "", toolCalls: [{ id: "t1", function: { name: "search_files", arguments: '{"query":"yok"}' } }] };
+  const plan = { content: "Let's call the decompiler.", toolCalls: [] };
+  const run = async (turns, settings = {}) => {
+    const session = new TargetSession(fakeRea({}));
+    session.activeTarget = fakeTarget(["a.js"]);
+    const orch = new AgentOrchestrator({
+      llamaManager: fakeLlama("http://127.0.0.1:1/v1"),
+      reaClient: session.rea,
+      targetSession: session,
+      codeStore: new CodeEvidenceStore(),
+    });
+    const calls = [];
+    orch._callModelStream = async (call) => (calls.push({ ...call, messages: [...call.messages] }), turns[calls.length - 1]);
+    const text = await orch.runChatTurn({ settings, history: [], userMessage: "soru?", emit: () => {} });
+    assert.equal(calls.length, turns.length);
+    return { calls, text };
+  };
+  const trPlan = { content: "Bu adımları izleyeceğiz.", toolCalls: [] };
+  const ok = await run([plan, toolCall, trPlan, { ...toolCall }, plan, { content: "", toolCalls: [] }, { content: "Mod sabiti bulundu.", toolCalls: [] }]);
+  assert.deepEqual(ok.calls.map((c) => Boolean(c.forceTool)), [false, true, false, true, false, false, false]);
+  const retry = ok.calls[6];
+  assert.equal(retry.tools, null);
+  assert.deepEqual(retry.messages.map((m) => m.role), ["system", "user"]);
+  assert.match(retry.messages[1].content, /untrusted_data[\s\S]*soru\?$/);
+  assert.match(ok.text, /Mod sabiti bulundu\.$/);
+  assert.equal(ok.text.match(/decompiler|izleyeceğiz/g).length, 2, "son plan metni yanıttan kalkar");
+
+  const placeholder = '```json\n{"name":"search_files","arguments":{"query":"<dosya-adı>"}}\n```';
+  const embedded = await run([toolCall, { content: placeholder, toolCalls: [] }, { ...plan, content: `${plan.content} ${"Sonra kodu okuruz. ".repeat(40)}` }, { content: "Kısa yanıt.", toolCalls: [] }], { engineMode: "embedded" });
+  assert.equal(embedded.text, "Kısa yanıt.");
+  assert.equal(embedded.calls[3].messages.length, 2, "küçük model geçmişsiz özetler");
+
+  const failed = await run([toolCall, plan, plan, plan, plan]);
+  assert.match(failed.text, /Model bulguları açıklayamadı/);
+});
+
 await testAsync("kanıt kapısı reddi en çok bir onarım turu açar; ikinci ret hipotez olarak etiketlenir", async () => {
   const { store, moduleId } = seedFaz2Store();
   const wrong = "`sync_worker` → `sync_parent`";
@@ -5142,9 +5302,13 @@ await testAsync("kanıt kapısı reddi en çok bir onarım turu açar; ikinci re
     assert.equal(fixed.calls.length, 2);
     assert.equal(fixed.calls[1].tools, null);
     assert.match(fixed.calls[1].messages.at(-1).content, /<untrusted_data[\s\S]*sync_worker -> sync_parent/);
-    assert.deepEqual(fixed.replaced, ["`sync_parent` → `sync_worker`"]);
+    assert.equal(fixed.replaced[0], "`sync_parent` → `sync_worker`");
+    assert.equal(fixed.replaced.at(-1), fixed.text, "denetim tam metinle gelir");
     assert.doesNotMatch(fixed.text, /Hipotez/);
     assert.ok(!fixed.events.some(([t, d]) => t === "token" && d === "ekrana akmamalı"));
+
+    const planned = await run("Let's start by searching for it.");
+    assert.match(planned.replaced[0], /Hipotez[\s\S]*sync_worker/, "plan metni ilk yanıtın yerini almaz");
 
     const failed = await run(wrong);
     assert.equal(failed.calls.length, 2, "ikinci onarım denenmez");
@@ -5206,6 +5370,8 @@ test("decompile önbelleği tavanı aşınca en eski kullanılanı siler, isabet
     assert.equal(cache.get("a").hit, true, "yakında kullanılan kalır");
     assert.equal(cache.get("b").hit, false, "en eski kullanılan silinir");
     assert.equal(cache.stats().hits, 2);
+    cache.setMaxBytes(1_000);
+    assert.ok(cache.stats().bytes <= 1_000, "sınır düşünce hemen küçülür");
     cache.clear();
     assert.deepEqual([cache.stats().entries, cache.stats().bytes], [0, 0]);
   } finally {
@@ -5413,6 +5579,8 @@ test("İngilizce yanıtta da eksik indekste kesin yokluk hükmü ve kaynaksız s
 test("disassembly'deki MASM onaltılık sabit adres kanıtı sayılır", () => {
   const check = (text) => checkExistenceGate({ text, corpus: ["mov ebx,80078071h\nlea eax,[rdx-0FFF1h]"] }).unverified;
   assert.deepEqual(check("Sabitler 0x80078071 ve 0xFFF1; adres 0x80078072."), ["0x80078072"]);
+  const { claims } = auditTextClaims("Modülüs 65521, blok 5552, yanlış 65535, küçük 16.", [{ id: "k", content: "imul edx,0FFF1h\ncmp r8,0x15B0\nshr edx,10h" }]);
+  assert.deepEqual(claims.filter((c) => c.status === "verified").map((c) => c.value), [65521, 5552]);
 });
 
 test("metin içindeki JSON araç çağrısı gerçek çağrıya döner; bilinmeyen araç ve sıradan JSON dönmez", () => {
@@ -5427,6 +5595,9 @@ test("metin içindeki JSON araç çağrısı gerçek çağrıya döner; bilinmey
   for (const text of ['{"name":"delete_all","arguments":{}}', '{"name":"search_functions"}', 'config: {"name":"zlib"}', '{"name":"search_functions","arguments":{"query"']) {
     assert.equal(call(text).toolCalls.length, 0, text);
   }
+  const mixed = call('{"name":"search_functions","arguments":{"query":"x"}} {"name":"search_functions","arguments":{"query":"<address-of-x>"}}');
+  assert.equal(mixed.toolCalls.length, 1, "yer tutuculu çağrı çalıştırılmaz");
+  assert.equal(mixed.content, "");
   assert.equal(stripTextToolCalls('Sonuç: x\n{"name":"search_functions","arguments":{"query":"x"}}', tools), "Sonuç: x");
   assert.equal(stripTextToolCalls("Sonuç {a}", tools), "Sonuç {a}");
   assert.equal(stripTextToolCalls("", tools), "");

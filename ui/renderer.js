@@ -143,6 +143,11 @@ const els = {
   rebuildLog: document.getElementById("rebuildLog"),
   setEngineMode: document.getElementById("setEngineMode"),
   setModelPath: document.getElementById("setModelPath"),
+  setLlamaServer: document.getElementById("setLlamaServer"),
+  setResearchDepth: document.getElementById("setResearchDepth"),
+  setUiScale: document.getElementById("setUiScale"),
+  setGpuLayers: document.getElementById("setGpuLayers"),
+  setCacheMax: document.getElementById("setCacheMax"),
   setContextSize: document.getElementById("setContextSize"),
   setExternalProviderPreset: document.getElementById("setExternalProviderPreset"),
   setExternalUrl: document.getElementById("setExternalUrl"),
@@ -173,12 +178,8 @@ const els = {
   setJavaHome: document.getElementById("setJavaHome"),
   setJadxJar: document.getElementById("setJadxJar"),
   setTesseractPath: document.getElementById("setTesseractPath"),
-  setExtractorModel: document.getElementById("setExtractorModel"),
-  setExplainerModel: document.getElementById("setExplainerModel"),
   setExtractorTemp: document.getElementById("setExtractorTemp"),
   setExplainerTemp: document.getElementById("setExplainerTemp"),
-  setExtractorContext: document.getElementById("setExtractorContext"),
-  setExplainerContext: document.getElementById("setExplainerContext"),
   annotationModal: document.getElementById("annotationModal"),
   annotationSourceName: document.getElementById("annotationSourceName"),
   btnCloseAnnotation: document.getElementById("btnCloseAnnotation"),
@@ -2239,16 +2240,20 @@ function setSelectValueIncludingCustom(select, value, suffix = " (mevcut)") {
 }
 
 const PROVIDER_PRESETS = {
-  custom: { baseUrl: "", exampleModel: "", thinkingParam: "auto" },
-  strata: { baseUrl: "http://127.0.0.1:47831/v1", exampleModel: "", thinkingParam: "off" },
-  lmstudio: { baseUrl: "http://127.0.0.1:1234/v1", exampleModel: "", thinkingParam: "auto" },
-  ollama: { baseUrl: "http://127.0.0.1:11434/v1", exampleModel: "qwen2.5-coder:14b", thinkingParam: "auto" },
-  openai: { baseUrl: "https://api.openai.com/v1", exampleModel: "gpt-4.1-mini", thinkingParam: "off" },
-  openrouter: { baseUrl: "https://openrouter.ai/api/v1", exampleModel: "deepseek/deepseek-chat-v3-0324", thinkingParam: "off" },
-  deepseek: { baseUrl: "https://api.deepseek.com/v1", exampleModel: "deepseek-chat", thinkingParam: "off" },
-  groq: { baseUrl: "https://api.groq.com/openai/v1", exampleModel: "llama-3.3-70b-versatile", thinkingParam: "off" },
-  gemini: { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", exampleModel: "gemini-2.5-flash", thinkingParam: "off" },
-  "local-proxy": { baseUrl: "http://127.0.0.1:8317/v1", exampleModel: "", thinkingParam: "off" },
+  custom: { baseUrl: "", thinkingParam: "auto" },
+  strata: { baseUrl: "http://127.0.0.1:47831/v1", thinkingParam: "off" },
+  lmstudio: { baseUrl: "http://127.0.0.1:1234/v1", thinkingParam: "auto" },
+  ollama: { baseUrl: "http://127.0.0.1:11434/v1", thinkingParam: "auto" },
+  openai: { baseUrl: "https://api.openai.com/v1", thinkingParam: "off" },
+  openrouter: { baseUrl: "https://openrouter.ai/api/v1", thinkingParam: "off" },
+  deepseek: { baseUrl: "https://api.deepseek.com/v1", thinkingParam: "off" },
+  groq: { baseUrl: "https://api.groq.com/openai/v1", thinkingParam: "off" },
+  gemini: { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", thinkingParam: "off" },
+  anthropic: { baseUrl: "https://api.anthropic.com/v1", thinkingParam: "off" },
+  "opencode-zen": { baseUrl: "https://opencode.ai/zen/v1", thinkingParam: "off" },
+  mistral: { baseUrl: "https://api.mistral.ai/v1", thinkingParam: "off" },
+  xai: { baseUrl: "https://api.x.ai/v1", thinkingParam: "off" },
+  "local-proxy": { baseUrl: "http://127.0.0.1:8317/v1", thinkingParam: "off" },
 };
 
 function syncStrataControls() {
@@ -2281,8 +2286,8 @@ els.setExternalProviderPreset?.addEventListener("change", (event) => {
   const preset = PROVIDER_PRESETS[event.target.value];
   if (!preset) return;
   if (preset.baseUrl) els.setExternalUrl.value = preset.baseUrl;
-  els.setExternalModelName.placeholder = preset.exampleModel
-    ? `Örnek: ${preset.exampleModel}`
+  els.setExternalModelName.placeholder = preset.baseUrl.startsWith("https:")
+    ? "API anahtarını girip Getir ile listeden seçin"
     : "Boş bırakılırsa sunucudaki ilk model kullanılır";
   if (els.setExternalThinkingMode) {
     els.setExternalThinkingMode.value = preset.thinkingParam || "auto";
@@ -2450,6 +2455,8 @@ async function fetchCliModels() {
     if (els.cliModelFetchHint) {
       if (!res?.ok && res?.error) {
         els.cliModelFetchHint.textContent = `${res.error} (hazır liste gösteriliyor)`;
+      } else if (!res?.models?.length) {
+        els.cliModelFetchHint.textContent = "Hazır liste yok: CLI'ın varsayılan modeli kullanılır, başka model için adını yazın.";
       } else {
         const tag = res?.source === "live" ? "canlı CLI listesi" : "hazır liste";
         els.cliModelFetchHint.textContent = `${(res?.models || []).length} model listelendi (${tag}).`;
@@ -2487,6 +2494,16 @@ els.setCliModelSelect?.addEventListener("change", () => {
   els.setCliModel.value = els.setCliModelSelect.value;
 });
 
+document.getElementById("btnPickModel").addEventListener("click", async () => {
+  const file = await api.pickEngineFile("model");
+  if (file) fillModelSelect(els.setModelPath, file);
+});
+
+document.getElementById("btnPickLlamaServer").addEventListener("click", async () => {
+  const file = await api.pickEngineFile("llama-server");
+  if (file) els.setLlamaServer.value = file;
+});
+
 els.setCliProvider?.addEventListener("change", () => {
   fetchCliModels();
 });
@@ -2499,6 +2516,10 @@ els.btnSettings.addEventListener("click", () => {
     els.setExternalProviderPreset.value = s.externalProviderPreset || "custom";
   }
   setSelectValueIncludingCustom(els.setContextSize, s.contextSize || 24576);
+  els.setResearchDepth.value = s.researchDepth || "normal";
+  setSelectValueIncludingCustom(els.setUiScale, s.uiScale ?? 1);
+  setSelectValueIncludingCustom(els.setGpuLayers, s.gpuLayers ?? "all");
+  setSelectValueIncludingCustom(els.setCacheMax, s.decompileCacheMaxMb ?? 2048);
   els.setExternalUrl.value = s.externalBaseUrl || "";
   if (els.setExternalApiKey) {
     els.setExternalApiKey.value = s.externalApiKey || "";
@@ -2518,19 +2539,10 @@ els.btnSettings.addEventListener("click", () => {
   els.setJadxJar.value = s.jadxMcpJar || "";
   els.setTesseractPath.value = s.tesseractPath || "";
 
-  fillModelSelect(els.setExtractorModel, s.profiles?.extractor?.modelPath || s.modelPath);
-  fillModelSelect(els.setExplainerModel, s.profiles?.explainer?.modelPath || s.modelPath);
   fillModelSelect(els.setModelPath, s.modelPath);
+  els.setLlamaServer.value = s.llamaServerPath || "";
   if (els.setExtractorTemp) els.setExtractorTemp.value = String(s.profiles?.extractor?.temperature ?? 0);
   if (els.setExplainerTemp) els.setExplainerTemp.value = String(s.profiles?.explainer?.temperature ?? 0.7);
-  setSelectValueIncludingCustom(
-    els.setExtractorContext,
-    s.profiles?.extractor?.contextSize ?? s.contextSize ?? 24576,
-  );
-  setSelectValueIncludingCustom(
-    els.setExplainerContext,
-    s.profiles?.explainer?.contextSize ?? s.contextSize ?? 24576,
-  );
   const languageSelect = document.getElementById("setLanguage");
   languageSelect.value = s.language || "";
   // Dil değişince sayfa yeniden yüklenir; süren yanıt kaybolmasın.
@@ -2552,12 +2564,14 @@ els.btnSaveSettings.addEventListener("click", async () => {
     engineMode: els.setEngineMode.value,
     ...(state.isGenerating ? {} : { language: document.getElementById("setLanguage").value }),
     ...(appearance.uiTheme ? { uiTheme: appearance.uiTheme } : {}),
-    ...(typeof appearance.transparentSidebar === "boolean"
-      ? { transparentSidebar: appearance.transparentSidebar }
-      : {}),
     externalProviderPreset: els.setExternalProviderPreset?.value || "custom",
     modelPath: els.setModelPath.value,
+    llamaServerPath: els.setLlamaServer.value.trim(),
     contextSize: Number(els.setContextSize.value),
+    researchDepth: els.setResearchDepth.value,
+    uiScale: Number(els.setUiScale.value),
+    gpuLayers: els.setGpuLayers.value,
+    decompileCacheMaxMb: Number(els.setCacheMax.value),
     externalBaseUrl: els.setExternalUrl.value.trim(),
     externalApiKey: els.setExternalApiKey?.value.trim() || "",
     externalModelName: els.setExternalModelName.value.trim(),
@@ -2572,14 +2586,10 @@ els.btnSaveSettings.addEventListener("click", async () => {
     profiles: {
       extractor: {
         name: "Hızlı Çıkarıcı",
-        modelPath: els.setExtractorModel.value,
-        contextSize: Number(els.setExtractorContext.value),
         temperature: Number(els.setExtractorTemp.value),
       },
       explainer: {
         name: "Açıklayıcı",
-        modelPath: els.setExplainerModel.value,
-        contextSize: Number(els.setExplainerContext.value),
         temperature: Number(els.setExplainerTemp.value),
       },
     },
@@ -3040,32 +3050,6 @@ els.btnRebuildAbort?.addEventListener("click", async () => {
   await api.abortRebuild();
 });
 
-// Basit / Gelişmiş Arayüz Modu (Craft Anything tarzı sakin varsayılan)
-const btnUiSimple = document.getElementById("btnUiSimple");
-const btnUiAdvanced = document.getElementById("btnUiAdvanced");
-
-function applyUiMode(mode) {
-  const isSimple = mode !== "advanced";
-  document.body.classList.toggle("ui-simple", isSimple);
-  btnUiSimple?.classList.toggle("active", isSimple);
-  btnUiAdvanced?.classList.toggle("active", !isSimple);
-  try {
-    localStorage.setItem("reaStudio.uiMode", isSimple ? "simple" : "advanced");
-  } catch {
-    // ignore storage errors
-  }
-}
-
-btnUiSimple?.addEventListener("click", () => applyUiMode("simple"));
-btnUiAdvanced?.addEventListener("click", () => applyUiMode("advanced"));
-applyUiMode((() => {
-  try {
-    return localStorage.getItem("reaStudio.uiMode") || "simple";
-  } catch {
-    return "simple";
-  }
-})());
-
 // ============================================================
 // İnceleme Planı & Modül Alt Sohbetleri (Sub-Chat Workflow)
 // ============================================================
@@ -3309,52 +3293,37 @@ refreshInvestigationPlan();
   const root = document.documentElement;
   const VALID_THEMES = ["dark", "light", "warm"];
   const THEME_KEY = "rea-studio-theme";
-  const SIDEBAR_KEY = "rea-studio-sidebar-transparent";
   const MODAL_IDS = ["settingsModal", "healthModal", "annotationModal", "rebuildModal", "appDialogModal"];
   const log = (...a) => { try { console.log("[shell]", ...a); } catch {} };
   const apiRef = () => (typeof api !== "undefined" ? api : window.reaStudio);
 
   /* ---------- Appearance ---------- */
   const storedTheme = localStorage.getItem(THEME_KEY);
-  const storedSidebar = localStorage.getItem(SIDEBAR_KEY);
   let themeOverridden = VALID_THEMES.includes(storedTheme);
-  let sidebarOverridden = storedSidebar !== null;
   let currentTheme = themeOverridden ? storedTheme : "dark";
-  let currentTransparent = storedSidebar === "1";
 
   function applyTheme(theme, persist = false) {
     if (!VALID_THEMES.includes(theme)) theme = "dark";
     currentTheme = theme;
     root.dataset.theme = theme;
+    $("#codeThemeDark").disabled = theme !== "dark";
+    $("#codeThemeLight").disabled = theme === "dark";
     $$(".theme-card[data-theme-choice]").forEach((c) =>
       c.classList.toggle("active", c.dataset.themeChoice === theme));
     try { apiRef()?.setTitlebarTheme?.(theme); } catch (e) { log(e); }
     if (persist) localStorage.setItem(THEME_KEY, theme);
   }
-  function applyTransparentSidebar(on, persist = false) {
-    currentTransparent = Boolean(on);
-    body.classList.toggle("sidebar-transparent", currentTransparent);
-    const chk = $("#chkTransparentSidebar");
-    if (chk) chk.checked = currentTransparent;
-    if (persist) localStorage.setItem(SIDEBAR_KEY, currentTransparent ? "1" : "0");
-  }
   window.syncAppearanceFromSettings = (settings) => {
     if (!settings) return;
     if (!themeOverridden && VALID_THEMES.includes(settings.uiTheme)) applyTheme(settings.uiTheme);
-    if (!sidebarOverridden && typeof settings.transparentSidebar === "boolean")
-      applyTransparentSidebar(settings.transparentSidebar);
   };
-  window.getAppearanceSettings = () => ({ uiTheme: currentTheme, transparentSidebar: currentTransparent });
+  window.getAppearanceSettings = () => ({ uiTheme: currentTheme });
 
   $$(".theme-card[data-theme-choice]").forEach((card) =>
     card.addEventListener("click", () => {
       themeOverridden = true;
       applyTheme(card.dataset.themeChoice, true);
     }));
-  $("#chkTransparentSidebar")?.addEventListener("change", (e) => {
-    sidebarOverridden = true;
-    applyTransparentSidebar(e.target.checked, true);
-  });
 
   /* ---------- Views, Left Panel & Inspector ---------- */
   const LEFT_KEY = "rea-studio-left-collapsed";
@@ -3635,8 +3604,24 @@ refreshInvestigationPlan();
       p.classList.toggle("active", on);
       p.classList.toggle("hidden", !on);
     });
-    if (name === "system") refreshJobsList();
+    if (name === "system") {
+      refreshJobsList();
+      showCacheUsage(apiRef().cacheStats());
+    }
   }
+  async function showCacheUsage(pending) {
+    try {
+      const { entries, bytes } = await pending;
+      $("#cacheUsage").textContent = `Kullanılan: ${(bytes / 1024 ** 2).toFixed(1)} MB · ${entries} kayıt`;
+    } catch (err) {
+      $("#cacheUsage").textContent = "Önbellek bilgisi okunamadı.";
+      log(err);
+    }
+  }
+  $("#btnClearCache")?.addEventListener("click", async () => {
+    const ok = await window.appDialogConfirm("Önbelleği Temizle", "Saklanan decompile sonuçları silinsin mi? Gerektiğinde yeniden üretilir; bulguların ve sepetin silinmez.");
+    if (ok) showCacheUsage(apiRef().clearCache());
+  });
   $$("[data-settings-tab]").forEach((t) =>
     t.addEventListener("click", () => selectSettingsTab(t.dataset.settingsTab)));
 
@@ -3753,7 +3738,6 @@ refreshInvestigationPlan();
 
   /* ---------- Init ---------- */
   applyTheme(currentTheme);
-  applyTransparentSidebar(currentTransparent);
   setLeftCollapsed(localStorage.getItem(LEFT_KEY) === "1", false);
   setInspectorCollapsed(localStorage.getItem(RIGHT_KEY) === "1", false);
   switchMainView("workbench");

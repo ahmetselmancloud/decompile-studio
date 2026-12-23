@@ -35,6 +35,7 @@ import { formatFiveGateReport, rejectedClaims, runFiveEvidenceGates } from "./ev
 import { TurnToolGuard } from "./toolPolicy.js";
 import {
   AgentBudgetTracker,
+  buildFindingsPrompt,
   formatPaginatedToolResult,
   maskOldObservations,
   revealInvisible,
@@ -48,7 +49,7 @@ import {
 } from "./jsBundleIndexer.js";
 import { disassembleFunction, isReaCoreAvailable } from "./reaCoreBridge.js";
 import { resolveModelProfiles } from "./modelProfiles.js";
-import { isStrataSettings } from "./modelIdentity.js";
+import { isSmallModel, isStrataSettings } from "./modelIdentity.js";
 import { WORKSPACE_DIR } from "../config/defaults.js";
 
 function stripAuditBlocks(text) {
@@ -242,6 +243,16 @@ function summarizeToolOutcome(toolName, args, resultObj) {
   return null;
 }
 
+function readAsciiAt(filePath, offset) {
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const buf = Buffer.alloc(256);
+    return buf.toString("latin1", 0, fs.readSync(fd, buf, 0, 256, offset)).split("\0")[0];
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function isSearchLikeTool(name) {
   return /^search_|^list_|^get_xrefs$|^trace_/.test(String(name || ""));
 }
@@ -260,9 +271,11 @@ function isEmptySearchPayload(obj) {
 function looksLikeStallingPlan(text) {
   const clean = String(text || "").trim();
   if (!clean) return true;
+  // Çalıştırılamamış JSON araç çağrısı yanıt değildir.
+  if (/"name"\s*:\s*"\w+"\s*,\s*"(?:arguments|parameters)"/.test(clean)) return true;
   if (clean.includes("```")) return false;
   if (clean.length > 520) return false;
-  return /(yapalım|arayalım|inceleyelim|kontrol edelim|bakalım|deneyelim|başlayalım|tarayalım|devam edelim|bulalım|görelim|başlayıp|inceleyeceğim|çıkaracağım|bakacağım|deneyeceğim|atacağım|geçiyorum|başlıyorum|devam ediyorum|devam edeceğim|\blet's\b|\blet me\b(?! know)|\bi(?:'ll| will)\b|\bwe(?:'ll| will| can now)\b)/i.test(
+  return /(yapalım|arayalım|inceleyelim|kontrol edelim|bakalım|deneyelim|başlayalım|tarayalım|devam edelim|bulalım|görelim|başlayıp|edelim|izleyelim|[ea]ceğiz|[ea]cağız|[ea]ceğim|[ea]cağım|geçiyorum|başlıyorum|devam ediyorum|\blet's\b|\blet me\b(?! know)|\bi(?:'ll| will)\b|\bwe(?:'ll| will| can now)\b)/i.test(
     clean,
   );
 }
@@ -917,6 +930,12 @@ export function getToolsForTarget(activeTarget) {
   return nativeTools;
 }
 
+/** Ayarlar'daki inceleme derinliği: "normal" kurucudaki varsayılanlardır. */
+const DEPTH_LIMITS = {
+  quick: { maxSteps: 3, maxToolCallsTotal: 5, maxSearchCallsPerTurn: 3, maxPlanNudges: 0, maxWallMs: 60_000, researchSteps: 2, researchToolCalls: 4 },
+  deep: { maxSteps: 14, maxToolCallsTotal: 30, maxSearchCallsPerTurn: 14, maxSearchOnlySteps: 6, maxPlanNudges: 4, minToolCalls: 5, maxWallMs: 480_000, researchSteps: 8, researchToolCalls: 20 },
+};
+
 const HYPOTHESIS_NOTE =
   "⚠️ **Hipotez:** Bu yanıt kanıt kapısından geçemedi ve bir düzeltme turu yetmedi. Aşağıda işaretlenen iddialar doğrulanmadı.";
 
@@ -937,6 +956,7 @@ export class AgentOrchestrator {
     this.codeStore = codeStore;
     // Testlerde Ghidra olmadan hattı doğrulamak için enjekte edilebilir.
     this.decompileImpl = decompileImpl;
+    this.limitOverrides = limits;
     this.limits = {
       maxSteps: 6,
       maxToolCallsPerStep: 4,
@@ -946,6 +966,10 @@ export class AgentOrchestrator {
       maxSearchOnlySteps: 3,
       maxSearchCallsPerTurn: 6,
       maxWallMs: 180_000,
+      maxPlanNudges: 1,
+      minToolCalls: 0,
+      researchSteps: 4,
+      researchToolCalls: 8,
       ...limits,
     };
     this.memory = new InvestigationMemory(path.join(WORKSPACE_DIR, "investigation"));
@@ -954,6 +978,10 @@ export class AgentOrchestrator {
     this.flutterPackagesCache = null;
     this.flutterTokensCache = null;
     this.apkStringsCache = null;
+  }
+
+  _limitsFor(settings) {
+    return { ...this.limits, ...DEPTH_LIMITS[settings?.researchDepth], ...this.limitOverrides };
   }
 
   resetCaches() {
@@ -1970,7 +1998,15 @@ export class AgentOrchestrator {
 
         // İndeks adresleri RVA'dır; Rizin sanal adres beklediğinden bu adresler önce yerel çekirdekte çözülür.
         const store = this.targetSession.binaryIndexStore;
-        const fnRva = target.indexModuleId && useLocalNative ? store?.resolveRva(target.indexModuleId, args.procedure) : null;
+        let fnRva = target.indexModuleId && useLocalNative ? store?.resolveRva(target.indexModuleId, args.procedure) : null;
+        const section = fnRva && target.peInfo?.sections?.find((s) => fnRva >= s.virtualAddress && fnRva < s.virtualAddress + s.virtualSize);
+        if (!codeText && section && !section.executable) {
+          // Dışa aktarılan ad metin aramasında da çıkar; model o metnin adresini verirse adı taşıyan fonksiyon açılır.
+          const name = readAsciiAt(target.path, section.rawPointer + fnRva - section.virtualAddress);
+          fnRva = name && store.resolveRva(target.indexModuleId, name);
+          if (fnRva && store.hasFunctionRva(target.indexModuleId, fnRva)) args = { ...args, procedure: name };
+          else throw new Error(`${args.procedure} kod değil, veri adresi (${section.name}). Fonksiyonu adıyla aç veya bu veriyi kullanan kodu get_xrefs ile bul.`);
+        }
         if (!codeText && fnRva && isReaCoreAvailable()) {
           const dis = await disassembleFunction(target.path, fnRva, { signal });
           if (dis.ok) {
@@ -2109,7 +2145,7 @@ export class AgentOrchestrator {
     }
   }
 
-  async _callModelStream({ baseUrl, modelId, settings, messages, tools, signal, emit, maxTokens = null, temperature = null }) {
+  async _callModelStream({ baseUrl, modelId, settings, messages, tools, signal, emit, maxTokens = null, temperature = null, forceTool = false }) {
     if (settings?.engineMode === "cli") {
       return await runCliCompletion({
         settings,
@@ -2148,10 +2184,11 @@ export class AgentOrchestrator {
     }
     if (tools && tools.length > 0) {
       body.tools = tools;
-      body.tool_choice = "auto";
+      // Yalnızca gömülü llama-server: "required" desteği dış sunucularda garanti değil.
+      body.tool_choice = forceTool && settings?.engineMode === "embedded" ? "required" : "auto";
     }
 
-    const res = await (async () => {
+    const send = async () => {
       try {
         return await fetchWithLocalHttpFallback(
           `${baseUrl}/chat/completions`,
@@ -2169,17 +2206,32 @@ export class AgentOrchestrator {
         if (signal?.aborted) throw new Error("İşlem kullanıcı tarafından durduruldu.");
         throw new Error(`Model sunucusuna bağlanılamadı (${baseUrl}): ${describeFetchFailure(err)}`);
       }
-    })();
+    };
+    let res = await send();
+    let errBody = res.ok ? "" : await res.text();
+    // Yeni bulut modelleri örnekleme ayarlarını veya max_tokens adını reddedebilir; yalnızca itiraz ettiği alanlarla bir kez daha denenir.
+    if (res.status === 400 && settings?.engineMode === "external" && /temperature|top_p|presence_penalty|max_tokens/.test(errBody)) {
+      delete body.temperature;
+      delete body.top_p;
+      delete body.presence_penalty;
+      if (/max_completion_tokens/.test(errBody)) {
+        body.max_completion_tokens = body.max_tokens;
+        delete body.max_tokens;
+      }
+      res = await send();
+      errBody = res.ok ? "" : await res.text();
+    }
 
     if (!res.ok) {
-      const errBody = await res.text();
       throw new Error(`Model API hatası (${res.status}): ${errBody.slice(0, 400)}`);
     }
 
     const turn = await readSseChatCompletion(res.body, signal, (ev) => {
       if (ev.type === "thinking") emit("thinking", ev.text);
       if (ev.type === "token") emit("token", ev.text);
-    });
+    }, (content) => adoptTextToolCalls({ content }, tools).adopted || (settings?.engineMode === "embedded" && loopStart(content) !== -1));
+    const loop = settings?.engineMode === "embedded" ? loopStart(turn.content) : -1;
+    if (loop !== -1) turn.content = turn.content.slice(0, loop).trimEnd();
     return adoptTextToolCalls(turn, tools);
   }
 
@@ -2241,8 +2293,9 @@ export class AgentOrchestrator {
       });
       // Düzeltme yerine araç çağrısı yazdıysa düzeltme sayılmaz; ilk yanıt kalır.
       const cleaned = stripTextToolCalls(turn.content, getToolsForTarget(this.targetSession?.activeTarget));
-      // Küçük modeller düzeltme isteminin kendisini de yankılayabilir.
-      return cleaned === turn.content && !cleaned.includes("Reddedilen iddialar:") ? cleaned : "";
+      // Küçük modeller düzeltme isteminin kendisini de yankılayabilir veya yeniden plan yazabilir.
+      const usable = cleaned === turn.content && !cleaned.includes("Reddedilen iddialar:") && !looksLikeStallingPlan(cleaned.slice(0, 300));
+      return usable ? cleaned : "";
     };
   }
 
@@ -2276,8 +2329,10 @@ export class AgentOrchestrator {
     const gateMarkdown = gateReport && !gateReport.passed ? `\n\n${formatFiveGateReport(gateReport)}` : "";
     const suffix = `${markdown || ""}${gateMarkdown}`;
     if (!suffix) return answer;
-    emit("token", suffix);
-    return `${answer}${suffix}`;
+    const audited = `${answer}${suffix}`;
+    // Eklenen belirteç geç ulaşırsa arayüz denetimi iki kez gösterir; tam metin tekrar gelse de zararsızdır.
+    emit("answer_replace", { text: audited });
+    return audited;
   }
 
   async runResearchTurn({
@@ -2323,8 +2378,7 @@ export class AgentOrchestrator {
     let executedToolCalls = 0;
     const turnEvidence = [];
     const guard = new TurnToolGuard({ tainted: Boolean(ragContext || recentActivity), approve: this.approveTool });
-    const maxSteps = 4;
-    const maxToolCalls = 8;
+    const { researchSteps: maxSteps, researchToolCalls: maxToolCalls } = this._limitsFor(settings);
 
     emit("research_start", {});
 
@@ -2480,7 +2534,9 @@ export class AgentOrchestrator {
       maxSearchOnlySteps,
       maxSearchCallsPerTurn,
       maxWallMs,
-    } = this.limits;
+      maxPlanNudges,
+      minToolCalls,
+    } = this._limitsFor(settings);
 
     let fullAssistantText = "";
     let executedToolCalls = 0;
@@ -2490,7 +2546,10 @@ export class AgentOrchestrator {
     let repeatedSearchHits = 0;
     let searchBlocked = false;
     let nudgeUsed = false;
-    let summaryNudged = false;
+    const smallModel = isSmallModel(settings, modelId);
+    let planNudges = 0;
+    let deepenedAt = 0;
+    let forceTool = false;
     let textToolNudged = false;
     let codeNudgeUsed = false;
     let stopReason = "model_done";
@@ -2530,7 +2589,9 @@ export class AgentOrchestrator {
           settings?.engineMode === "embedded"
             ? 0.15
             : this._modelTemperature(settings, "explainer"),
+        forceTool,
       });
+      forceTool = false;
 
       const assistantContent = turnResult.content;
       const toolCalls = turnResult.toolCalls;
@@ -2546,11 +2607,14 @@ export class AgentOrchestrator {
       }
 
       if (!toolCalls || toolCalls.length === 0) {
-        const stalling = looksLikeStallingPlan(assistantContent);
+        // Küçük model, araç çalıştıktan sonra da uzun uzun aynı planı yazabilir; girişi plansa plandır.
+        const stalling =
+          looksLikeStallingPlan(assistantContent) ||
+          (smallModel && executedToolCalls > 0 && looksLikeStallingPlan(assistantContent.slice(0, 300)));
         const textTool = findTextToolCall(assistantContent);
         const fakeToolOut = executedToolCalls === 0 && looksLikeFakeToolTranscript(assistantContent);
         if (fakeToolOut && !textToolNudged && tools.length > 0 && step < maxSteps - 1) {
-          textToolNudged = true;
+          textToolNudged = forceTool = true;
           fullAssistantText = "";
           emit("status", "Sahte araç çıktısı engellendi; gerçek araç çağrısı isteniyor...");
           messages.push({ role: "assistant", content: assistantContent });
@@ -2564,7 +2628,7 @@ export class AgentOrchestrator {
 
         // Araç çağrısını düz metin olarak yazdıysa gerçek tool call üretmesini iste.
         if (textTool && !textToolNudged) {
-          textToolNudged = true;
+          textToolNudged = forceTool = true;
           emit("status", "Araç çağrısı düz metin olarak yazıldı, düzeltiliyor…");
           messages.push({ role: "assistant", content: assistantContent || "" });
           messages.push({
@@ -2580,7 +2644,7 @@ export class AgentOrchestrator {
 
         // Araç çağırmadan "yapalım/arayalım" deyip durduysa yönlendir.
         if (target && tools.length > 0 && stalling && executedToolCalls === 0 && !nudgeUsed) {
-          nudgeUsed = true;
+          nudgeUsed = forceTool = true;
           emit("status", "Model doğrudan araç çağırmaya yönlendiriliyor…");
           messages.push({ role: "assistant", content: assistantContent || "Tamam." });
           messages.push({
@@ -2604,7 +2668,7 @@ export class AgentOrchestrator {
           codeArtifactsThisTurn === 0 &&
           !codeNudgeUsed
         ) {
-          codeNudgeUsed = true;
+          codeNudgeUsed = forceTool = true;
           emit("status", "Kod çıkarımı için decompile adımı zorlanıyor…");
           messages.push({ role: "assistant", content: assistantContent || "Tamam." });
           messages.push({
@@ -2619,35 +2683,41 @@ export class AgentOrchestrator {
           continue;
         }
 
-        // Zaten araç çalıştırdı ama sonuç yerine yine plan yazdıysa zorunlu özet turu çalıştır.
-        if (target && tools.length > 0 && stalling && executedToolCalls > 0 && !summaryNudged) {
-          summaryNudged = true;
-          emit("status", "Bulgular özetleniyor…");
-          messages.push({ role: "assistant", content: assistantContent || "Tamam." });
+        // Araç çalıştırdıktan sonra "şimdi açalım" deyip durduysa planladığı adımı yapması istenir.
+        if (target && tools.length > 0 && stalling && assistantContent?.trim() && executedToolCalls > 0 && planNudges < maxPlanNudges) {
+          planNudges++;
+          forceTool = true;
+          emit("status", "Model doğrudan araç çağırmaya yönlendiriliyor…");
+          messages.push({ role: "assistant", content: assistantContent });
+          messages.push({ role: "user", content: "Anlattığın adımı şimdi uygun aracı gerçekten çağırarak yap." });
+          fullAssistantText += "\n\n";
+          emit("token", "\n\n");
+          continue;
+        }
+
+        // Araç çalıştırdı ama sonuç yerine yine plan yazdıysa (veya sustuysa) aşağıdaki özet turu çalışır.
+        if (target && tools.length > 0 && stalling && executedToolCalls > 0) {
+          stopReason = "forced_summary";
+          fullAssistantText = fullAssistantText.slice(0, fullAssistantText.length - (assistantContent || "").length).trimEnd();
+          emit("answer_replace", { text: fullAssistantText });
+          break;
+        }
+
+        // Derin mod: model az kanıtla yanıtladıysa adını andığı ama açmadığı kodu açması istenir.
+        // Önceki istekten sonra araç çalıştırmadıysa yanıtı kabul edilir.
+        if (target && tools.length > 0 && executedToolCalls < minToolCalls && executedToolCalls > deepenedAt) {
+          deepenedAt = executedToolCalls;
+          forceTool = true;
+          emit("status", "Derin inceleme: yanıtın dayandığı kod doğrulanıyor…");
+          messages.push({ role: "assistant", content: assistantContent });
           messages.push({
             role: "user",
             content:
-              "Plan/yorum yazmayı bırak. Şu ana kadar araçlarla gerçekten gördüklerini kullanarak kullanıcıya NET sonuç ver: bulunan sınıf/metot/kod, mekanizma, engel ve sonraki adım. Yeni araç çağırma, görmediğin kodu uydurma." + replyLanguageRule(),
+              "Bu yanıt taslak. Adını andığın ama kodunu açmadığın en önemli fonksiyonu veya metni şimdi araçla aç; açtığın kodun gerçekten çağırdığı adresleri kullan. Sonra soruyu yalnızca gördüklerinle baştan yanıtla." + replyLanguageRule(),
           });
-          if (fullAssistantText) {
-            fullAssistantText += "\n\n";
-            emit("token", "\n\n");
-          }
-          const finalTurn = await this._callModelStream({
-            baseUrl,
-            modelId,
-            settings,
-            messages,
-            tools: null,
-            signal,
-            emit,
-            maxTokens: 2048,
-            temperature: this._modelTemperature(settings, "explainer"),
-          });
-          fullAssistantText = stripTextToolCalls(fullAssistantText + finalTurn.content, tools);
-          emit("answer_replace", { text: fullAssistantText });
-          stopReason = "forced_summary";
-          break;
+          fullAssistantText = "";
+          emit("answer_replace", { text: "" });
+          continue;
         }
 
         stopReason = "model_done";
@@ -2909,6 +2979,8 @@ export class AgentOrchestrator {
               ? "Art arda adımlar yeni kanıt getirmediği için inceleme durduruldu."
             : stopReason === "wall_timeout"
               ? "Zaman bütçesi doldu."
+              : stopReason === "forced_summary"
+              ? "Plan yazmayı bırak ve soruyu yanıtla. Uzun kod bloklarını yeniden yapıştırma; yalnızca gerekli satırları an."
               : "İnceleme adım bütçesi doldu.";
 
       messages.push({
@@ -2921,18 +2993,33 @@ export class AgentOrchestrator {
         emit("token", "\n\n");
       }
 
-      const finalTurn = await this._callModelStream({
-        baseUrl,
-        modelId,
-        settings,
-        messages,
-        tools: null,
-        signal,
-        emit,
-        maxTokens: 2048,
-        temperature: this._modelTemperature(settings, "explainer"),
-      });
-      fullAssistantText = stripTextToolCalls(fullAssistantText + finalTurn.content, tools);
+      const summarize = async (summaryMessages) => {
+        const turn = await this._callModelStream({
+          baseUrl,
+          modelId,
+          settings,
+          messages: summaryMessages,
+          tools: null,
+          signal,
+          emit,
+          maxTokens: 2048,
+          temperature: this._modelTemperature(settings, "explainer"),
+        });
+        return stripTextToolCalls(turn.content, tools).trim();
+      };
+      // Küçük modeller araç çağrılı geçmişi taklit edip yine çağrı yazar; onlara yalnızca soru ve bulgular verilir.
+      const findingsPrompt = buildFindingsPrompt(userMessage, messages, replyLanguageRule());
+      let summary = await summarize(smallModel ? findingsPrompt : messages);
+      if (looksLikeStallingPlan(summary)) {
+        emit("answer_replace", { text: fullAssistantText });
+        summary = await summarize(findingsPrompt);
+      }
+      const explained = !looksLikeStallingPlan(summary);
+      // Küçük modellerin ara metni yalnızca tekrarlanan plandır; özet varsa yerini özet alır.
+      fullAssistantText = explained && smallModel ? summary : fullAssistantText + summary;
+      if (!explained) {
+        fullAssistantText += `\n\n${tr("Model bulguları açıklayamadı. Araç çıktıları yukarıdaki adımlarda duruyor; soruyu daraltıp yeniden sorabilirsin.")}`;
+      }
       emit("answer_replace", { text: fullAssistantText });
     }
 
@@ -3368,15 +3455,36 @@ function buildFallbackExplanation({ plan, decompiled }) {
   return lines.map(tr).join("\n");
 }
 
-async function readSseChatCompletion(stream, signal, onDelta) {
+/** Üretim aynı 80 karakteri dördüncü kez yazıyorsa döngüdür: ilk yazılışın bittiği yer, yoksa -1. */
+export function loopStart(content) {
+  const text = String(content || "");
+  const tail = text.slice(-80);
+  if (tail.length < 80) return -1;
+  const first = text.indexOf(tail);
+  let seen = 0;
+  for (let i = first; i !== -1 && seen < 4; i = text.indexOf(tail, i + 1)) seen++;
+  return seen < 4 ? -1 : first + tail.length;
+}
+
+/** `shouldStop(content)` doğru dönerse üretim kesilir: çağrıdan sonra yazılanlar uydurma sonuçtur. */
+async function readSseChatCompletion(stream, signal, onDelta, shouldStop = () => false) {
   const reader = stream.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
   let content = "";
   const toolCallMap = new Map();
   let insideThinkTag = false;
+  let checked = 0;
 
   while (true) {
+    // Tam metin her belirteçte değil, çağrı kapanınca veya 200 karakterde bir denetlenir.
+    if (content.length > checked && (content.indexOf("}", checked) !== -1 || content.length - checked >= 200)) {
+      checked = content.length;
+      if (shouldStop(content)) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
     if (signal?.aborted) {
       try {
         await reader.cancel();

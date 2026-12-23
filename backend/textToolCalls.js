@@ -56,17 +56,20 @@ export function adoptTextToolCalls(turn, tools) {
       i += 1;
       continue;
     }
-    toolCalls.push({
-      id: `text_tc_${Date.now()}_${toolCalls.length}`,
-      type: "function",
-      function: { name: call.name, arguments: JSON.stringify(fitArguments(args, schemas.get(call.name))) },
-    });
+    // "<fonksiyon-adresi>" gibi yer tutucular önceki sonucu bekler; çalıştırılırsa yanıltıcı hata verir.
+    if (!Object.values(args).some((value) => /^<[^<>]+>$/.test(value))) {
+      toolCalls.push({
+        id: `text_tc_${Date.now()}_${toolCalls.length}`,
+        type: "function",
+        function: { name: call.name, arguments: JSON.stringify(fitArguments(args, schemas.get(call.name))) },
+      });
+    }
     content += text.slice(kept, i);
     kept = i = end;
   }
   if (!toolCalls.length) return turn;
   content = (content + text.slice(kept))
-    .replace(/```[\w-]*\s*```/g, "")
+    .replace(/```[\w-]*\s*(?:```|$)/g, "")
     .replace(/<tool_call>\s*<\/tool_call>/g, "")
     .trim();
   return { ...turn, content, toolCalls, adopted: true };

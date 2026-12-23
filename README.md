@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4?style=flat-square" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Electron-45-47848F?style=flat-square" alt="Electron 45" />
   <img src="https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square" alt="Node 22.13+" />
-  <img src="https://img.shields.io/badge/tests-218%20passing-3fb950?style=flat-square" alt="218 passing tests" />
+  <img src="https://img.shields.io/badge/tests-222%20passing-3fb950?style=flat-square" alt="222 passing tests" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -109,12 +109,12 @@ Six backend categories, configured from Settings.
 
 | Category | Examples | Notes |
 |---|---|---|
-| Embedded Local GGUF | `llama-server` | GPU-accelerated, automatic VRAM cleanup |
+| Embedded Local GGUF | `llama-server` | Any GGUF model; found automatically in LM Studio, or pick the files yourself |
 | Local OpenAI-Compatible Servers | LM Studio, Ollama, `llama.cpp`, vLLM | Point at any local OpenAI-style endpoint |
 | Strata Local Server | Strata | Auto port and model discovery via `/api/serving`; never closes Strata |
-| Cloud OpenAI-Compatible APIs | OpenAI, OpenRouter, DeepSeek, Groq, Google Gemini | Live **Fetch Models** picker (`/v1/models`), Bearer auth |
+| Cloud OpenAI-Compatible APIs | OpenAI, Anthropic, OpenCode Zen, OpenRouter, DeepSeek, Groq, Mistral, xAI, Google Gemini | Live **Fetch Models** picker (`/v1/models`), Bearer auth |
 | Local Subscription Proxies | CLIProxyAPI, LiteLLM | Route subscription access through a local proxy |
-| CLI & Subscription Engines | OpenCode CLI, Claude Code CLI, Gemini CLI, Codex CLI | Zero local VRAM overhead, live model dropdown |
+| CLI & Subscription Engines | OpenCode CLI (2.0 or newer), Claude Code CLI, Gemini CLI, Codex CLI | Zero local VRAM overhead, live model dropdown |
 
 ## Supported Targets
 
@@ -140,7 +140,7 @@ Six backend categories, configured from Settings.
 
 ## Quick Start
 
-**Requirements:** Windows 10/11 (x64). Building from source also needs Node.js 22.13+.
+**Requirements:** Windows 10/11 (x64) and one model source: LM Studio, a llama.cpp `llama-server.exe` with a GGUF model, an API, or one of the CLIs above. Building from source also needs Node.js 22.13+.
 
 ### Option A: Download the release
 
@@ -158,7 +158,7 @@ npm run build:core   # needs Rust; builds native/rea-core
 npm start
 ```
 
-Run the test suite (218 automated tests) and build a package:
+Run the test suite (222 automated tests) and build a package:
 
 ```bash
 npm test
@@ -172,7 +172,7 @@ npm run package
 - **Agent tooling:** `rea-agents` MCP (207 tools)
 - **Analysis core:** Rust (`native/rea-core`)
 - **Storage:** SQLite + FTS5
-- **Quality:** 218 automated tests (`npm test`), 60-question ground-truth eval (`npm run eval`)
+- **Quality:** 222 automated tests (`npm test`), 60-question ground-truth eval (`npm run eval`)
 
 ## Security & Privacy
 

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 
 // Model adı yalnızca ayarlardan türetilir; marka/başlık/sohbet etiketlerinde
@@ -41,6 +42,23 @@ export function modelDisplayName(settings = {}, discoveredName = "") {
     return external || discovered || "Harici Model";
   }
   return modelFileLabel(settings?.modelPath) || "Yerel Model";
+}
+
+/**
+ * Küçük yerel modeller (≤ 14B) daha sıkı yönlendirilir. Boyut adından okunur; adında yazmıyorsa gömülü modelde dosya boyutuna bakılır.
+ */
+export function isSmallModel(settings = {}, modelId = "") {
+  const embedded = settings?.engineMode === "embedded";
+  if (!embedded && settings?.engineMode !== "external") return false;
+  const name = embedded ? path.basename(String(settings?.modelPath || "")) : String(modelId || settings?.externalModelName || "");
+  const sizes = [...name.matchAll(/(\d+(?:\.\d+)?)b(?![a-z0-9])/gi)].map((m) => Number(m[1]));
+  if (sizes.length) return Math.max(...sizes) <= 14;
+  if (!embedded) return false;
+  try {
+    return fs.statSync(settings.modelPath).size < 10 * 1024 ** 3;
+  } catch {
+    return true;
+  }
 }
 
 export function modelShortName(settings = {}, maxLength = 48, discoveredName = "") {

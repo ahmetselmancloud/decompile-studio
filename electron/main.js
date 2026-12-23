@@ -402,6 +402,9 @@ function resolveAppIconPath() {
   return candidates.find((p) => fs.existsSync(p));
 }
 
+const uiScale = () => Math.min(1.5, Math.max(0.8, Number(currentSettings.uiScale) || 1));
+const titlebarHeight = () => Math.round(38 * uiScale());
+
 function applyWindowTheme(themeName = "dark") {
   const t = TITLEBAR_THEMES[themeName] || TITLEBAR_THEMES.dark;
   nativeTheme.themeSource = t.native;
@@ -409,7 +412,7 @@ function applyWindowTheme(themeName = "dark") {
     try {
       mainWindow.setBackgroundColor(t.bg);
       if (typeof mainWindow.setTitleBarOverlay === "function") {
-        mainWindow.setTitleBarOverlay({ color: t.overlay, symbolColor: t.symbol, height: 38 });
+        mainWindow.setTitleBarOverlay({ color: t.overlay, symbolColor: t.symbol, height: titlebarHeight() });
       }
     } catch {
       // ignore on platforms without titleBarOverlay
@@ -431,7 +434,7 @@ function createWindow() {
     titleBarOverlay: {
       color: initialTheme.overlay,
       symbolColor: initialTheme.symbol,
-      height: 38,
+      height: titlebarHeight(),
     },
     title: `REA Studio - ${modelIdentityPayload().modelShortLabel} & REA`,
     webPreferences: {
@@ -455,6 +458,7 @@ function createWindow() {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
   });
 
+  mainWindow.webContents.on("did-finish-load", () => mainWindow.webContents.setZoomFactor(uiScale()));
   loadPage();
 }
 
@@ -581,6 +585,8 @@ ipcMain.handle("app:set-titlebar-theme", async (_ev, themeName = "dark") => {
 ipcMain.handle("app:save-settings", async (_ev, partial) => {
   currentSettings = saveSettings(partial);
   ensureWorkspaceDirs(currentSettings);
+  binaryIndexStore.setCacheMaxBytes(currentSettings.decompileCacheMaxMb * 1024 ** 2);
+  mainWindow?.webContents.setZoomFactor(uiScale());
   const previousLanguage = getLanguage();
   applyLanguage();
   if (getLanguage() !== previousLanguage && mainWindow && !mainWindow.isDestroyed()) loadPage();
@@ -621,6 +627,13 @@ ipcMain.handle("strata:detect", async (_ev, draftSettings = {}) => {
 
 ipcMain.handle("app:health-check", async () => {
   return runHealthCheck({ settings: currentSettings, llamaManager });
+});
+
+ipcMain.handle("cache:stats", async () => binaryIndexStore.cache.stats());
+
+ipcMain.handle("cache:clear", async () => {
+  binaryIndexStore.cache.clear();
+  return binaryIndexStore.cache.stats();
 });
 
 ipcMain.handle("job:list", async () => {
@@ -684,6 +697,16 @@ ipcMain.handle("shell:open-external", async (_ev, url) => {
   if (!/^https:\/\//i.test(clean)) return { ok: false, error: "Yalnızca HTTPS bağlantıları açılabilir." };
   await shell.openExternal(clean);
   return { ok: true };
+});
+
+ipcMain.handle("dialog:pick-engine-file", async (_ev, kind) => {
+  const model = kind === "model";
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: model ? tr("GGUF Model Dosyası Seç") : tr("llama-server.exe Seç"),
+    properties: ["openFile"],
+    filters: [model ? { name: "GGUF", extensions: ["gguf"] } : { name: "llama-server.exe", extensions: ["exe"] }],
+  });
+  return res.canceled ? null : res.filePaths[0];
 });
 
 ipcMain.handle("dialog:pick-file", async () => {

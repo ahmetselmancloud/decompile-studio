@@ -6,10 +6,11 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src data: rea-asset:; script-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:*;" />
   <title>REA Studio</title>
   <link rel="icon" type="image/png" href="rea-asset://ui/app-icon.png" />
-  <link rel="stylesheet" href="../node_modules/highlight.js/styles/github-dark.min.css" />
+  <link id="codeThemeDark" rel="stylesheet" href="../node_modules/highlight.js/styles/github-dark.min.css" />
+  <link id="codeThemeLight" rel="stylesheet" href="../node_modules/highlight.js/styles/github.min.css" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
-<body class="ui-simple" data-view="workbench">
+<body data-view="workbench">
 <div class="app-shell">
   <header class="titlebar">
     <div class="titlebar-left">
@@ -513,6 +514,19 @@
 
         <div class="setting-row">
           <div class="setting-text">
+            <span class="setting-label">Yazı Boyutu</span>
+            <span class="setting-desc">Arayüzün tamamını büyütür; kaydedince uygulanır</span>
+          </div>
+          <select id="setUiScale" class="select-input setting-select" aria-label="Yazı Boyutu">
+            <option value="0.9">Küçük</option>
+            <option value="1">Normal</option>
+            <option value="1.15">Büyük</option>
+            <option value="1.3">Çok büyük</option>
+          </select>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-text">
             <span class="setting-label">Dil (Language)</span>
             <span class="setting-desc">Arayüz ve yanıt dili; kaydedince uygulanır</span>
           </div>
@@ -521,28 +535,6 @@
             <option value="tr">Türkçe</option>
             <option value="en">English</option>
           </select>
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-text">
-            <span class="setting-label">Kenar Çubuğu</span>
-            <span class="setting-desc">Kenar çubuğunu saydam yap</span>
-          </div>
-          <label class="ios-switch">
-            <input type="checkbox" id="chkTransparentSidebar" />
-            <span class="ios-switch-track"></span>
-          </label>
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-text">
-            <span class="setting-label">Görünüm Yoğunluğu</span>
-            <span class="setting-desc">Odak veya genişletilmiş araç düzeni</span>
-          </div>
-          <div class="mode-segmented">
-            <button id="btnUiSimple" type="button" class="active">Odak</button>
-            <button id="btnUiAdvanced" type="button">Gelişmiş</button>
-          </div>
         </div>
       </div>
 
@@ -556,6 +548,18 @@
             <option value="cli">CLI</option>
           </select>
         </label>
+
+        <div class="form-section">
+          <label class="form-group">
+            <span>İnceleme Derinliği</span>
+            <select id="setResearchDepth" class="select-input">
+              <option value="quick">Hızlı: 3 adım, 5 araç, 1 dakika</option>
+              <option value="normal">Normal: 6 adım, 12 araç, 3 dakika</option>
+              <option value="deep">Derin: 14 adım, 30 araç, 8 dakika</option>
+            </select>
+          </label>
+          <p class="form-hint">Hedef açıkken bir soruda modelin en fazla ne kadar araştıracağı. Model yeterli bulursa daha erken yanıtlar.</p>
+        </div>
 
         <div id="groupCliConfig" class="form-section hidden">
           <label class="form-group">
@@ -584,8 +588,31 @@
         <div id="groupModelSelect" class="form-section">
           <label class="form-group">
             <span>Model Dosyası</span>
-            <select id="setModelPath" class="select-input"></select>
+            <div class="input-row">
+              <select id="setModelPath" class="select-input"></select>
+              <button id="btnPickModel" class="btn btn-outline btn-sm" type="button">Dosya Seç</button>
+            </div>
           </label>
+          <label class="form-group">
+            <span>Çalıştırıcı (llama-server.exe)</span>
+            <div class="input-row">
+              <input id="setLlamaServer" class="text-input" type="text" />
+              <button id="btnPickLlamaServer" class="btn btn-outline btn-sm" type="button">Dosya Seç</button>
+            </div>
+          </label>
+          <p class="form-hint">LM Studio kuruluysa ikisi de otomatik bulunur. Değilse llama.cpp'nin Windows sürümünü indirip llama-server.exe dosyasını seçin.</p>
+          <label class="form-group">
+            <span>GPU Katmanı</span>
+            <select id="setGpuLayers" class="select-input">
+              <option value="all">Tümü (en hızlı)</option>
+              <option value="32">32</option>
+              <option value="24">24</option>
+              <option value="16">16</option>
+              <option value="8">8</option>
+              <option value="0">Yalnızca işlemci</option>
+            </select>
+          </label>
+          <p class="form-hint">Model ekran kartı belleğine sığmıyorsa azaltın; yanıt yavaşlar. Değişince model yeniden yüklenir.</p>
         </div>
 
         <div id="groupExternalPreset" class="form-section hidden">
@@ -597,9 +624,13 @@
               <option value="lmstudio">LM Studio</option>
               <option value="ollama">Ollama</option>
               <option value="openai">OpenAI</option>
+              <option value="anthropic">Anthropic (Claude)</option>
+              <option value="opencode-zen">OpenCode Zen</option>
               <option value="openrouter">OpenRouter</option>
               <option value="deepseek">DeepSeek</option>
               <option value="groq">Groq</option>
+              <option value="mistral">Mistral</option>
+              <option value="xai">xAI (Grok)</option>
               <option value="gemini">Gemini</option>
               <option value="local-proxy">Yerel Proxy</option>
             </select>
@@ -641,10 +672,7 @@
           </label>
           <p id="externalModelFetchHint" class="form-hint"></p>
         </div>
-      </div>
 
-      <!-- Tools -->
-      <div class="settings-pane hidden" data-settings-pane="advanced">
         <div id="groupContextSize" class="form-section">
           <label class="form-group">
             <span>Bağlam Boyutu</span>
@@ -654,10 +682,16 @@
               <option value="16384">16384</option>
               <option value="24576">24576</option>
               <option value="32768">32768</option>
+              <option value="65536">65536</option>
+              <option value="131072">131072</option>
             </select>
           </label>
+          <p class="form-hint">Büyük değer uzun kodu bir arada tutar ama daha çok bellek ister. Harici API'de yalnızca yanıt uzunluğunu etkiler.</p>
         </div>
+      </div>
 
+      <!-- Tools -->
+      <div class="settings-pane hidden" data-settings-pane="advanced">
         <div id="groupCliBinaryPath" class="form-section hidden">
           <label class="form-group">
             <span>CLI Çalıştırılabilir Yolu</span>
@@ -677,16 +711,8 @@
         </div>
 
         <details id="groupModelProfiles" class="form-collapsible">
-          <summary>Model Profilleri</summary>
+          <summary>Yanıt Sıcaklığı</summary>
           <div class="form-section">
-            <label class="form-group">
-              <span>Çıkarıcı Model</span>
-              <select id="setExtractorModel" class="select-input"></select>
-            </label>
-            <label class="form-group">
-              <span>Açıklayıcı Model</span>
-              <select id="setExplainerModel" class="select-input"></select>
-            </label>
             <div class="form-row">
               <label class="form-group">
                 <span>Çıkarıcı Sıcaklık</span>
@@ -695,26 +721,6 @@
               <label class="form-group">
                 <span>Açıklayıcı Sıcaklık</span>
                 <input id="setExplainerTemp" class="text-input" type="number" step="0.05" min="0" max="2" />
-              </label>
-            </div>
-            <div class="form-row">
-              <label class="form-group">
-                <span>Çıkarıcı Bağlam</span>
-                <select id="setExtractorContext" class="select-input">
-                  <option value="8192">8192</option>
-                  <option value="16384">16384</option>
-                  <option value="24576">24576</option>
-                  <option value="32768">32768</option>
-                </select>
-              </label>
-              <label class="form-group">
-                <span>Açıklayıcı Bağlam</span>
-                <select id="setExplainerContext" class="select-input">
-                  <option value="8192">8192</option>
-                  <option value="16384">16384</option>
-                  <option value="24576">24576</option>
-                  <option value="32768">32768</option>
-                </select>
               </label>
             </div>
           </div>
@@ -762,6 +768,23 @@
           <button id="btnSettingsToggleLogs" class="btn btn-outline" type="button">Günlükleri Aç/Kapat</button>
           <button id="btnSettingsRestartEngines" class="btn btn-outline" type="button">Motorları Yeniden Başlat</button>
           <button id="btnSettingsStopLlm" class="btn btn-outline btn-danger" type="button">Motoru Durdur</button>
+        </div>
+
+        <div class="form-section">
+          <label class="form-group">
+            <span>Kod Önbelleği Sınırı</span>
+            <div class="input-row">
+              <select id="setCacheMax" class="select-input">
+                <option value="512">512 MB</option>
+                <option value="1024">1 GB</option>
+                <option value="2048">2 GB</option>
+                <option value="5120">5 GB</option>
+                <option value="10240">10 GB</option>
+              </select>
+              <button id="btnClearCache" class="btn btn-outline btn-sm" type="button">Temizle</button>
+            </div>
+          </label>
+          <p id="cacheUsage" class="form-hint"></p>
         </div>
 
         <div class="jobs-block">

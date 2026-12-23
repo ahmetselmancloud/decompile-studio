@@ -103,6 +103,11 @@ export function buildExternalHeaders(settings = {}, extra = {}) {
     }
     try {
       const host = new URL(String(settings.externalBaseUrl || "")).hostname.toLowerCase();
+      if (host === "api.anthropic.com") {
+        // Model listesi Bearer kabul etmez; sohbet uç noktası iki başlığı da tanır.
+        if (apiKey) headers["x-api-key"] = apiKey;
+        headers["anthropic-version"] = "2023-06-01";
+      }
       if (host === "openrouter.ai" || host.endsWith(".openrouter.ai")) {
         if (!headers["HTTP-Referer"]) headers["HTTP-Referer"] = "https://github.com/ahmetselmancloud/rea-studio";
         if (!headers["X-Title"]) headers["X-Title"] = "REA Studio";
@@ -339,26 +344,28 @@ export class LlamaManager {
     if (this.proc && this.status === "ready") {
       const sameModel = this.activeConfig?.modelPath === settings.modelPath;
       const sameCtx = this.activeConfig?.contextSize === settings.contextSize;
-      if (sameModel && sameCtx) {
+      const sameGpu = this.activeConfig?.gpuLayers === String(settings.gpuLayers ?? "all");
+      const sameServer = this.activeConfig?.serverPath === settings.llamaServerPath;
+      if (sameModel && sameCtx && sameGpu && sameServer) {
         return { baseUrl: this.getBaseUrl(settings), models: [this.getModelId(settings)] };
       }
       await this.stop();
     }
 
     if (!settings.llamaServerPath || !fs.existsSync(settings.llamaServerPath)) {
-      this.lastError = `llama-server.exe bulunamadı: ${settings.llamaServerPath || "(boş)"}`;
+      this.lastError = `llama-server.exe bulunamadı: ${settings.llamaServerPath || "(boş)"}. Ayarlar → Model & Motor bölümünden dosyayı seçin veya Harici API / CLI kullanın.`;
       this.setStatus("error", this.lastError);
       throw new Error(this.lastError);
     }
     if (!settings.modelPath || !fs.existsSync(settings.modelPath)) {
-      this.lastError = `GGUF model dosyası bulunamadı: ${settings.modelPath || "(boş)"}`;
+      this.lastError = `GGUF model dosyası bulunamadı: ${settings.modelPath || "(boş)"}. Ayarlar → Model & Motor bölümünden bir model seçin.`;
       this.setStatus("error", this.lastError);
       throw new Error(this.lastError);
     }
 
     const port = Number(settings.embeddedPort || 18432);
     const ctxSize = Number(settings.contextSize || 24576);
-    const gpuLayers = String(settings.gpuLayers || "all");
+    const gpuLayers = String(settings.gpuLayers ?? "all");
     const serverDir = path.dirname(settings.llamaServerPath);
 
     const pathParts = [serverDir];
@@ -399,7 +406,9 @@ export class LlamaManager {
     this.lastError = null;
     this.activeConfig = {
       modelPath: settings.modelPath,
+      serverPath: settings.llamaServerPath,
       contextSize: ctxSize,
+      gpuLayers,
       port,
     };
     this.setStatus(

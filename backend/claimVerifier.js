@@ -344,6 +344,18 @@ function findNumberMatch(claim, entries) {
   return null;
 }
 
+/** Koddaki 0FFF1h veya 0xFFF1, yanıtta 65521 diye geçer. 256 altı onaltılıklar her kodda bulunduğundan kanıt sayılmaz. */
+function findHexMatch(claim, entries) {
+  if (claim.kind !== "number" || !Number.isSafeInteger(claim.value) || claim.value < 256) return null;
+  const hex = claim.value.toString(16);
+  const re = new RegExp(`\\b(?:0x0*${hex}|0*${hex}h)\\b`, "i");
+  for (const entry of entries) {
+    const m = re.exec(entry.content);
+    if (m) return { evidenceId: entry.id, title: entry.title, source: entry.source, snippet: m[0] };
+  }
+  return null;
+}
+
 export function auditTextClaims(text, corpus = [], { source = "", maxClaims = 40 } = {}) {
   const claims = extractClaims(text, { maxClaims });
   const entries = normalizeCorpus(corpus);
@@ -351,7 +363,7 @@ export function auditTextClaims(text, corpus = [], { source = "", maxClaims = 40
     const match =
       claim.kind === "method" || claim.kind === "label"
         ? findTextMatch(claim, entries)
-        : findNumberMatch(claim, entries);
+        : findNumberMatch(claim, entries) || findHexMatch(claim, entries);
     return {
       kind: claim.kind,
       raw: claim.raw,

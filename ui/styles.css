@@ -6,7 +6,6 @@ html[data-theme="dark"] {
   --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
   --bg-shell: #0c0c0e;
   --bg-sidebar: #111113;
-  --bg-sidebar-glass: rgba(17,17,19,0.62);
   --bg-surface: #141417;
   --bg-panel: #131316;
   --bg-elevated: #18181c;
@@ -41,7 +40,6 @@ html[data-theme="dark"] {
 html[data-theme="light"] {
   --bg-shell: #f4f4f6;
   --bg-sidebar: #f4f4f6;
-  --bg-sidebar-glass: rgba(244,244,246,0.66);
   --bg-surface: #ffffff;
   --bg-panel: #fbfbfc;
   --bg-elevated: #ffffff;
@@ -75,7 +73,6 @@ html[data-theme="light"] {
 html[data-theme="warm"] {
   --bg-shell: #efe2c8;
   --bg-sidebar: #eadbbd;
-  --bg-sidebar-glass: rgba(239,226,200,0.66);
   --bg-surface: #f8f0df;
   --bg-panel: #f4e7ce;
   --bg-elevated: #fbf5e8;
@@ -134,7 +131,7 @@ code, pre, kbd { font-family: var(--font-mono); }
 /* Titlebar */
 .titlebar {
   height: 38px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
-  padding: 0 144px 0 12px; gap: 12px;
+  padding: 0 calc(100vw - env(titlebar-area-width, calc(100vw - 138px)) + 6px) 0 12px; gap: 12px;
   background: var(--bg-shell); border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
 }
@@ -266,10 +263,6 @@ code, pre, kbd { font-family: var(--font-mono); }
   position: absolute; top: 3px; right: 2px; min-width: 15px; height: 15px; padding: 0 4px; display: grid; place-items: center;
   font-family: var(--font-mono); font-size: 9px; color: var(--accent-ink-text); background: var(--accent-ink); border-radius: 999px;
 }
-body.sidebar-transparent .activity-rail,
-body.sidebar-transparent .panel-left {
-  background: var(--bg-sidebar-glass); backdrop-filter: blur(22px) saturate(1.2); -webkit-backdrop-filter: blur(22px) saturate(1.2);
-}
 
 /* Workbench grid */
 main.workbench { flex: 1; min-width: 0; min-height: 0; display: flex; position: relative; background: var(--bg-surface); background-image: var(--sheen); }
@@ -279,7 +272,6 @@ main.workbench { flex: 1; min-width: 0; min-height: 0; display: flex; position: 
 .panel-right { display: none; width: 400px; flex-shrink: 0; border-left: 1px solid var(--border); background: var(--bg-panel); }
 body[data-view="workbench"] .panel-right { display: flex; }
 body.inspector-collapsed .panel-right { display: none !important; }
-body.ui-simple.right-drawer-open .panel-right,
 body.right-drawer-open .panel-right { display: flex; }
 
 @media (max-width: 1259px) {
@@ -299,7 +291,6 @@ body[data-view="knowledge"] .panel-left, body[data-view="knowledge"] .panel-cent
 body[data-view="knowledge"] .panel-right { display: flex; flex: 1; width: 100%; border-left: 0; }
 .knowledge-split { display: grid; grid-template-columns: 320px 1fr; flex: 1; min-height: 0; width: 100%; }
 .knowledge-split > :first-child { border-right: 1px solid var(--border); overflow: auto; }
-body.ui-simple .advanced-only { display: none !important; }
 
 /* Left panel */
 .panel-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 8px 12px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
@@ -451,6 +442,7 @@ body[data-view="knowledge"] .knowledge-split{display:grid;grid-template-columns:
 body[data-view="knowledge"] .code-items-list{max-height:none;border-bottom:0;border-right:1px solid var(--border)}
 .code-items-list{display:flex;flex-direction:column;gap:2px;padding:8px;overflow-y:auto;min-height:0;flex:0 0 auto;max-height:36%;border-bottom:1px solid var(--border)}
 .code-item-row{position:relative;display:flex;flex-direction:column;gap:2px;padding:8px 34px 8px 10px;border:1px solid transparent;border-radius:var(--radius-sm);cursor:pointer;transition:background .12s,border-color .12s}
+.code-item-row .tool-badge{align-self:flex-start}
 .code-item-row:hover{background:var(--bg-hover)}
 .code-item-row.active{background:var(--bg-control);border-color:var(--border-strong)}
 .code-item-title{font-size:13px;font-weight:500;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -805,43 +797,13 @@ body[data-view="knowledge"] .code-items-list{max-height:none;border-bottom:0;bor
 body.left-panel-collapsed .panel-left { display: none !important; }
 body.inspector-collapsed .panel-right { display: none !important; }
 body[data-view="knowledge"] .panel-right { display: flex !important; }
-body.ui-simple .panel-right { display: flex; }
-body.ui-simple.inspector-collapsed .panel-right { display: none !important; }
+body[data-view] .panel-right { display: flex; }
 body[data-view="knowledge"].inspector-collapsed .panel-right { display: flex !important; }
 
-body { --feed-pad: 16px; }
-body.ui-simple { --feed-pad: 28px; }
+body { --feed-pad: 28px; }
 .chat-feed, .feed { padding: var(--feed-pad); }
-body.ui-simple .welcome-card { padding: 32px; border-radius: var(--radius-lg); border-color: var(--border); background: transparent; box-shadow: none; }
-body:not(.ui-simple) .list-row, body:not(.ui-simple) .thread-item { padding-top: 5px; padding-bottom: 5px; }
-body.ui-simple .list-row, body.ui-simple .thread-item { padding-top: 9px; padding-bottom: 9px; }
-
-/* ---------- 4. Transparent sidebar ---------- */
-body.sidebar-transparent .app-shell {
-  background:
-    radial-gradient(900px 520px at 6% 0%, color-mix(in srgb, #7b7fa8 22%, transparent), transparent 62%),
-    radial-gradient(700px 480px at 0% 100%, color-mix(in srgb, #c4c8d4 10%, transparent), transparent 65%),
-    var(--bg-shell);
-}
-body.light.sidebar-transparent .app-shell, [data-theme="light"] body.sidebar-transparent .app-shell {
-  background:
-    radial-gradient(900px 520px at 6% 0%, rgba(120,130,160,.20), transparent 62%),
-    radial-gradient(700px 480px at 0% 100%, rgba(255,255,255,.7), transparent 65%),
-    var(--bg-shell);
-}
-body.warm.sidebar-transparent .app-shell, [data-theme="warm"] body.sidebar-transparent .app-shell {
-  background:
-    radial-gradient(900px 520px at 6% 0%, rgba(196,160,110,.26), transparent 62%),
-    radial-gradient(700px 480px at 0% 100%, rgba(150,120,90,.14), transparent 65%),
-    var(--bg-shell);
-}
-body.sidebar-transparent .activity-rail,
-body.sidebar-transparent .panel-left {
-  background: color-mix(in srgb, var(--bg-sidebar) 46%, transparent);
-  backdrop-filter: blur(26px) saturate(1.35);
-  -webkit-backdrop-filter: blur(26px) saturate(1.35);
-  border-color: color-mix(in srgb, var(--border) 70%, transparent);
-}
+body .welcome-card { padding: 32px; border-radius: var(--radius-lg); border-color: var(--border); background: transparent; box-shadow: none; }
+body .list-row, body .thread-item { padding-top: 9px; padding-bottom: 9px; }
 
 /* ---------- 5. Composer pills ---------- */
 .composer-pill {

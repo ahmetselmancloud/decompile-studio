@@ -7,7 +7,7 @@
 
 ## Komutlar
 - Başlat (dev): `npm start`
-- Test (218 otomatik test; önce `npm run build:core`): `npm test` · Rust: `cargo test --manifest-path native/rea-core/Cargo.toml`
+- Test (222 otomatik test; önce `npm run build:core`): `npm test` · Rust: `cargo test --manifest-path native/rea-core/Cargo.toml`
 - Doğruluk ölçümü (60 soru, `objdump` gerekir): `npm run eval` · Performans: `node scripts/scale-benchmark.mjs`
 - İkon üret (tek kaynak `build/icon-master.png` → PNG/ICO/UI/Docs): `npm run icon`
 - Paketle: `npm run package` → `release/REA Studio-win32-x64/REA Studio.exe`

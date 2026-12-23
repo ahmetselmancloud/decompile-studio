@@ -8,7 +8,7 @@ export const CLI_PROVIDERS = {
     id: "opencode",
     label: "OpenCode CLI",
     binaries: ["opencode.cmd", "opencode.exe", "opencode"],
-    exampleModel: "deepseek-v4.1-flash-free",
+    exampleModel: "opencode/deepseek-v4.1-flash-free",
     hint: "OpenCode ücretsiz ve abonelik modelleri",
   },
   claude: {
@@ -22,14 +22,13 @@ export const CLI_PROVIDERS = {
     id: "gemini",
     label: "Gemini CLI",
     binaries: ["gemini.cmd", "gemini.exe", "gemini"],
-    exampleModel: "gemini-2.5-pro",
+    exampleModel: "pro",
     hint: "Google Gemini CLI hesap kotası",
   },
   codex: {
     id: "codex",
     label: "Codex CLI",
     binaries: ["codex.cmd", "codex.exe", "codex"],
-    exampleModel: "gpt-5.1-codex",
     hint: "ChatGPT Plus/Pro aboneliği (Codex CLI)",
   },
 };
@@ -165,6 +164,8 @@ export async function checkCliHealth(settings = {}) {
   });
 }
 
+const FENCE = "```";
+
 export function buildCliPrompt(messages = [], tools = []) {
   const roleTag = { system: "SYSTEM", user: "USER", assistant: "ASSISTANT", tool: "TOOL" };
   const parts = messages.map((m) => {
@@ -178,20 +179,22 @@ export function buildCliPrompt(messages = [], tools = []) {
     } else {
       body = JSON.stringify(m.content ?? "");
     }
-    return `[${tag}]\n${body}`;
+    const calls = (m.tool_calls || []).map((c) => `${FENCE}tool_call\n{"name": ${JSON.stringify(c.function.name)}, "arguments": ${c.function.arguments || "{}"}}\n${FENCE}`);
+    return [`[${tag}]`, body, ...calls].filter(Boolean).join("\n");
   });
 
   if (tools.length > 0) {
-    const names = tools.map((t) => t.function?.name || t.name).filter(Boolean);
-    const fence = "```";
     parts.push(
       [
         "[INSTRUCTIONS]",
+        "Your own built-in tools are disabled and will fail. Use only the tools listed below.",
         "To call a tool, output a block exactly like this:",
-        `${fence}tool_call`,
+        `${FENCE}tool_call`,
         '{"name": "<tool name>", "arguments": {...}}',
-        fence,
-        `Available tools: ${names.join(", ")}`,
+        FENCE,
+        "Stop right after the block; the result arrives in the next message. Never write a tool result yourself.",
+        "Available tools (JSON, one per line):",
+        ...tools.map((t) => JSON.stringify(t.function || t)),
       ].join("\n"),
     );
   }
@@ -225,16 +228,26 @@ export function parseCliToolCalls(text = "") {
 }
 
 // İstem, incelenen dosyadan gelen metin taşır: CLI bu metinle kandırılsa bile araç çalıştıramamalıdır.
-const OPENCODE_DENY_ALL = {
-  $schema: "https://opencode.ai/config.json",
-  permissions: [{ action: "*", resource: "*", effect: "deny" }],
-  policies: ["tool.use", "mcp.use", "skill.use"].map((action) => ({ action, resource: "*", effect: "deny" })),
-};
+// OpenCode 2 çalışma klasöründeki opencode.json'u uygulamıyor; yasak yalnızca ortam değişkeniyle işliyor (gerçek CLI ile denendi).
+const OPENCODE_LOCK = JSON.stringify({
+  policies: ["tool.use", "mcp.use", "skill.use", "websearch.use"].map((action) => ({ action, resource: "*", effect: "deny" })),
+});
+const lockCapable = new Set();
+
+/** Yasağı tanımayan eski OpenCode kilitsiz çalışırdı; sürümü doğrulanamayan da çalıştırılmaz. */
+async function assertOpencodeLock(binary, settings) {
+  if (lockCapable.has(binary)) return;
+  const { version = "" } = await checkCliHealth(settings);
+  if (!(Number(/(\d+)\.\d+/.exec(version)?.[1]) >= 2)) {
+    throw new Error("Güvenlik kilidi için OpenCode 2 veya yenisi gerekli. OpenCode'u güncelleyip yeniden deneyin.");
+  }
+  lockCapable.add(binary);
+}
 
 export function buildCliArgs(providerId, model = "") {
   const modelArgs = (flag) => (model ? [flag, model] : []);
   const argsByProvider = {
-    // Arka plan servisi yerine özel sunucu: izin dosyası bu klasörden okunur.
+    // Arka plan servisi yerine özel sunucu: yasak bu sürecin ortamından okunur.
     opencode: ["run", "--standalone", ...modelArgs("--model")],
     claude: [
       "-p",
@@ -245,15 +258,6 @@ export function buildCliArgs(providerId, model = "") {
     codex: ["exec", ...modelArgs("-m"), "--sandbox", "read-only", "--skip-git-repo-check", "-"],
   };
   return argsByProvider[providerId] || argsByProvider.opencode;
-}
-
-/** Her çağrı için boş geçici klasör; CLI proje dosyalarını veya talimat dosyalarını görmez. */
-export function createCliSandbox(providerId) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rea-cli-"));
-  if (providerId === "opencode") {
-    fs.writeFileSync(path.join(dir, "opencode.json"), JSON.stringify(OPENCODE_DENY_ALL), "utf8");
-  }
-  return dir;
 }
 
 export async function runCliCompletion({
@@ -288,7 +292,9 @@ export async function runCliCompletion({
 
   if (signal?.aborted) throw new Error(ABORT_MSG);
 
-  const cwd = createCliSandbox(providerId);
+  if (providerId === "opencode" && !useTestScript) await assertOpencodeLock(binary, settings);
+  // Her çağrı için boş geçici klasör; CLI proje dosyalarını veya talimat dosyalarını görmez.
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "rea-cli-"));
   const removeCwd = () => fs.rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }, () => {});
   return new Promise((resolve, reject) => {
     let proc;
@@ -311,6 +317,7 @@ export async function runCliCompletion({
     try {
       proc = spawn(cmd, finalArgs, {
         cwd,
+        env: providerId === "opencode" ? { ...process.env, OPENCODE_CONFIG_CONTENT: OPENCODE_LOCK } : process.env,
         windowsHide: true,
         shell,
         stdio: ["pipe", "pipe", "pipe"],
@@ -363,16 +370,15 @@ export async function runCliCompletion({
   });
 }
 
+// Yalnızca eskimeyen takma adlar; OpenCode listesi canlı alınır, buradaki yedektir.
 export const CLI_PRESET_MODELS = {
   opencode: [
-    "deepseek-v4.1-flash-free",
-    "mimo-v2.6-flash-free",
-    "evren/qwen3.8-flash-next",
-    "evren/deepseek-v4.1-flash",
+    "opencode/deepseek-v4.1-flash-free",
+    "opencode/mimo-v2.6-flash-free",
   ],
-  claude: ["sonnet", "opus", "haiku", "claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"],
-  gemini: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
-  codex: ["gpt-5.1-codex", "gpt-5.1-codex-mini", "o4-mini", "o3"],
+  claude: ["sonnet", "opus", "haiku"],
+  gemini: ["auto", "pro", "flash", "flash-lite"],
+  codex: [], // takma ad yok, sürümlü adlar eskiyor: CLI'ın kendi varsayılanı kullanılır
 };
 
 const ANSI_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;

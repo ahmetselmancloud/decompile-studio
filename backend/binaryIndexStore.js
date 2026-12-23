@@ -798,6 +798,11 @@ export class BinaryIndexStore {
     };
   }
 
+  setCacheMaxBytes(maxBytes) {
+    this.#cacheOptions.maxBytes = maxBytes;
+    this.#cache?.setMaxBytes(maxBytes);
+  }
+
   getDecompileCache(cacheKey) {
     return this.cache.get(cacheKey);
   }

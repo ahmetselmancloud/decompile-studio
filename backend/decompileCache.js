@@ -140,6 +140,11 @@ export class DecompileCache {
     this.#db.exec("COMMIT; PRAGMA incremental_vacuum;");
   }
 
+  setMaxBytes(maxBytes) {
+    this.maxBytes = maxBytes;
+    if (this.#total > maxBytes) this.#evict();
+  }
+
   stats() {
     const { entries, hits } = this.#db
       .prepare("SELECT COUNT(*) AS entries, COALESCE(SUM(hit_count),0) AS hits FROM decompile_cache")

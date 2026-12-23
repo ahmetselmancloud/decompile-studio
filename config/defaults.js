@@ -95,21 +95,6 @@ export function discoverLocalModels() {
   return found;
 }
 
-export const EXTERNAL_PROVIDER_PRESETS = [
-  { id: "custom", label: "Özel / Custom", baseUrl: "", exampleModel: "", thinkingParam: "auto" },
-  // Strata portu çalışma zamanında değişebilir; bu adres yalnızca ilk adaydır.
-  // Gerçek adres Strata'nın /api/serving yanıtından doğrulanır.
-  { id: "strata", label: "Strata (Yerel Sunucu)", baseUrl: "http://127.0.0.1:47831/v1", exampleModel: "", thinkingParam: "off" },
-  { id: "lmstudio", label: "LM Studio (Yerel)", baseUrl: "http://127.0.0.1:1234/v1", exampleModel: "", thinkingParam: "auto" },
-  { id: "ollama", label: "Ollama (Yerel)", baseUrl: "http://127.0.0.1:11434/v1", exampleModel: "llama3.1:8b", thinkingParam: "auto" },
-  { id: "openai", label: "OpenAI API", baseUrl: "https://api.openai.com/v1", exampleModel: "gpt-4.1-mini", thinkingParam: "off" },
-  { id: "openrouter", label: "OpenRouter API", baseUrl: "https://openrouter.ai/api/v1", exampleModel: "deepseek/deepseek-chat-v3-0324", thinkingParam: "off" },
-  { id: "deepseek", label: "DeepSeek API", baseUrl: "https://api.deepseek.com/v1", exampleModel: "deepseek-chat", thinkingParam: "off" },
-  { id: "groq", label: "Groq API", baseUrl: "https://api.groq.com/openai/v1", exampleModel: "llama-3.3-70b-versatile", thinkingParam: "off" },
-  { id: "gemini", label: "Google Gemini (OpenAI API)", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", exampleModel: "gemini-2.5-flash", thinkingParam: "off" },
-  { id: "local-proxy", label: "Yerel Proxy (CLIProxyAPI / LiteLLM)", baseUrl: "http://127.0.0.1:8317/v1", exampleModel: "", thinkingParam: "off" },
-];
-
 export function detectEnvironmentDefaults() {
   const home = os.homedir();
   const backendsDir = path.join(home, ".lmstudio", "extensions", "backends");
@@ -177,11 +162,12 @@ export function detectEnvironmentDefaults() {
 
   return {
     engineMode: "embedded", // "embedded" | "external" | "cli"
+    researchDepth: "normal", // "quick" | "normal" | "deep": soru başına adım, araç ve süre sınırı
     analysisMode: "deep", // "deep" | "clean-room"
     decompileCacheMaxMb: 2048, // cache.db tavanı; aşılınca en eski kullanılanlar silinir
     language: "", // "" (sistem dili) | "tr" | "en"
     uiTheme: "dark", // "dark" | "light" | "warm"
-    transparentSidebar: false,
+    uiScale: 1, // yazı boyutu: arayüzün tamamı ölçeklenir
     externalProviderPreset: "custom",
     externalBaseUrl: "http://127.0.0.1:1234/v1",
     externalApiKey: "",
@@ -198,7 +184,7 @@ export function detectEnvironmentDefaults() {
       extractor: { name: "Hızlı Çıkarıcı", modelPath: preferredModel, contextSize: 24576, temperature: 0.0 },
       explainer: { name: "Açıklayıcı", modelPath: preferredModel, contextSize: 24576, temperature: 0.7 },
     },
-    gpuLayers: "all",
+    gpuLayers: "all", // "all" | "0" (yalnızca işlemci) | katman sayısı
     enableThinking: false,
     llamaServerPath,
     llamaVendorPath,
@@ -221,6 +207,9 @@ export function loadSettings() {
     return {
       ...defaults,
       ...raw,
+      // LM Studio güncellenince sürümlü klasör adı değişir; silinmiş yol yenisini gizlemesin.
+      ...(exists(raw.llamaServerPath) ? {} : { llamaServerPath: defaults.llamaServerPath, llamaVendorPath: defaults.llamaVendorPath }),
+      ...(raw.modelPath ? {} : { modelPath: defaults.modelPath }),
       pullsDir: raw.pullsDir || defaults.pullsDir,
       exportsDir: raw.exportsDir || defaults.exportsDir,
     };

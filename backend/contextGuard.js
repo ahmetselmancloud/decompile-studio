@@ -180,3 +180,27 @@ export class AgentBudgetTracker {
     return `ÇÜRÜTÜLEN HİPOTEZLER (tekrar araştırma):\n${rows}`;
   }
 }
+
+/** Araç çağrısı geçmişi olmadan, yalnızca soru ve son araç çıktılarıyla kurulan özet istemi. */
+export function buildFindingsPrompt(question, messages, languageRule = "") {
+  // Yeniden eskiye doğru toplam 18.000 karakter: derin incelemede kısa bulgular da sığar.
+  const picked = [];
+  let room = 18_000;
+  for (const m of messages.filter((x) => x.role === "tool").reverse()) {
+    if (room <= 0) break;
+    const text = String(m.content || "").slice(0, Math.min(6000, room));
+    room -= text.length;
+    picked.unshift(text);
+  }
+  const findings = picked.join("\n\n");
+  return [
+    {
+      role: "system",
+      content: `Tersine mühendislik bulgularını açıklayan bir asistansın. Araç kullanamazsın ve plan yazmazsın. Yalnızca verilen bulgulara dayan; bulgularda olmayanı uydurma, eksikse eksik olduğunu söyle. Uzun kod yapıştırma; yalnızca gerekli satırları an.${languageRule}`,
+    },
+    {
+      role: "user",
+      content: `${wrapUntrustedData(findings, "araç çıktıları")}\n\nBu bulgulara göre soruyu doğrudan yanıtla: ${question}`,
+    },
+  ];
+}

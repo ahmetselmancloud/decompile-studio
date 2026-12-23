@@ -10,12 +10,15 @@ contextBridge.exposeInMainWorld("reaStudio", {
   listRemoteModels: (draftSettings) => ipcRenderer.invoke("models:list-remote", draftSettings),
   detectStrata: (draftSettings) => ipcRenderer.invoke("strata:detect", draftSettings),
   startEngines: () => ipcRenderer.invoke("app:start-engines"),
+  cacheStats: () => ipcRenderer.invoke("cache:stats"),
+  clearCache: () => ipcRenderer.invoke("cache:clear"),
   stopLlm: () => ipcRenderer.invoke("app:stop-llm"),
   detectTools: () => ipcRenderer.invoke("tools:detect"),
   checkToolUpdates: () => ipcRenderer.invoke("tools:check-updates"),
   openExternalUrl: (url) => ipcRenderer.invoke("shell:open-external", url),
 
   // File / Folder Pickers
+  pickEngineFile: (kind) => ipcRenderer.invoke("dialog:pick-engine-file", kind),
   pickFile: () => ipcRenderer.invoke("dialog:pick-file"),
   pickFolder: () => ipcRenderer.invoke("dialog:pick-folder"),
 
