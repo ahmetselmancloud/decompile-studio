@@ -18,6 +18,8 @@ import { initTimelineTab } from "./tabs/timeline.js";
 
 setLanguage(new URLSearchParams(location.search).get("lang"));
 startPageTranslation();
+const viewerPlaceholder = document.getElementById("viewerCode"); // kod alanı sayfa çevirisinin dışında
+viewerPlaceholder.textContent = tr(viewerPlaceholder.textContent);
 
 const TASK_MODE_KEY = "rea.taskMode";
 
@@ -145,6 +147,7 @@ const els = {
   setModelPath: document.getElementById("setModelPath"),
   setLlamaServer: document.getElementById("setLlamaServer"),
   setResearchDepth: document.getElementById("setResearchDepth"),
+  setReviewer: document.getElementById("setReviewer"),
   setUiScale: document.getElementById("setUiScale"),
   setGpuLayers: document.getElementById("setGpuLayers"),
   setCacheMax: document.getElementById("setCacheMax"),
@@ -266,7 +269,7 @@ function refreshChatRoleLabels() {
   }
 }
 
-function applyModelIdentity({ modelLabel = "", modelShortLabel = "", appVersion = "" } = {}) {
+function applyModelIdentity({ modelLabel = "", modelShortLabel = "", appVersion = "", smallModel = false } = {}) {
   const full = String(modelLabel || "Yerel Model").trim();
   const short = String(modelShortLabel || full).trim();
   state.modelLabel = full;
@@ -286,6 +289,9 @@ function applyModelIdentity({ modelLabel = "", modelShortLabel = "", appVersion 
   if (templateLede) templateLede.textContent = welcomeText;
   for (const el of document.querySelectorAll(".welcome-lede")) {
     el.textContent = welcomeText;
+  }
+  for (const root of [els.welcomeTemplate.content, document]) {
+    for (const el of root.querySelectorAll(".small-model-note")) el.classList.toggle("hidden", !smallModel);
   }
   if (els.llmPill) els.llmPill.title = full;
   document.title = `REA Studio — ${short} & REA`;
@@ -1439,7 +1445,7 @@ function scheduleAssistantRender() {
     renderScheduled = false;
     if (!activeAssistantMsg) return;
     activeAssistantMsg.bodyEl.innerHTML = renderMarkdown(
-      activeAssistantMsg.rawText || "_İnceleniyor..._",
+      activeAssistantMsg.rawText || tr("_İnceleniyor..._"),
     );
     els.chatFeed.scrollTop = els.chatFeed.scrollHeight;
   });
@@ -2266,7 +2272,7 @@ function syncEngineModeFields() {
   const mode = els.setEngineMode.value;
   const embedded = mode === "embedded";
   const external = mode === "external";
-  const cli = mode === "cli";
+  const cli = mode === "cli" || els.setReviewer.value === "cli";
   els.groupModelSelect?.classList.toggle("hidden", !embedded);
   els.groupCliConfig?.classList.toggle("hidden", !cli);
   els.groupExternalPreset?.classList.toggle("hidden", !external);
@@ -2274,13 +2280,17 @@ function syncEngineModeFields() {
   els.groupExternalApiKey?.classList.toggle("hidden", !external);
   els.groupExternalUrl?.classList.toggle("hidden", !external);
   els.groupExternalThinkingMode?.classList.toggle("hidden", !external);
-  document.getElementById("groupContextSize")?.classList.toggle("hidden", cli);
+  document.getElementById("groupContextSize")?.classList.toggle("hidden", mode === "cli");
   document.getElementById("groupCliBinaryPath")?.classList.toggle("hidden", !cli);
   document.getElementById("groupModelProfiles")?.classList.toggle("hidden", !embedded);
   syncStrataControls();
 }
 
 els.setEngineMode.addEventListener("change", syncEngineModeFields);
+els.setReviewer.addEventListener("change", () => {
+  syncEngineModeFields();
+  if (els.setReviewer.value === "cli") fetchCliModels();
+});
 
 els.setExternalProviderPreset?.addEventListener("change", (event) => {
   const preset = PROVIDER_PRESETS[event.target.value];
@@ -2517,6 +2527,7 @@ els.btnSettings.addEventListener("click", () => {
   }
   setSelectValueIncludingCustom(els.setContextSize, s.contextSize || 24576);
   els.setResearchDepth.value = s.researchDepth || "normal";
+  els.setReviewer.value = s.reviewer || "off";
   setSelectValueIncludingCustom(els.setUiScale, s.uiScale ?? 1);
   setSelectValueIncludingCustom(els.setGpuLayers, s.gpuLayers ?? "all");
   setSelectValueIncludingCustom(els.setCacheMax, s.decompileCacheMaxMb ?? 2048);
@@ -2549,7 +2560,7 @@ els.btnSettings.addEventListener("click", () => {
   languageSelect.disabled = state.isGenerating;
   syncEngineModeFields();
   els.settingsModal.classList.remove("hidden");
-  if (els.setEngineMode.value === "cli") {
+  if (els.setEngineMode.value === "cli" || els.setReviewer.value === "cli") {
     fetchCliModels();
   }
 });
@@ -2569,6 +2580,7 @@ els.btnSaveSettings.addEventListener("click", async () => {
     llamaServerPath: els.setLlamaServer.value.trim(),
     contextSize: Number(els.setContextSize.value),
     researchDepth: els.setResearchDepth.value,
+    reviewer: els.setReviewer.value,
     uiScale: Number(els.setUiScale.value),
     gpuLayers: els.setGpuLayers.value,
     decompileCacheMaxMb: Number(els.setCacheMax.value),
@@ -2599,6 +2611,7 @@ els.btnSaveSettings.addEventListener("click", async () => {
   applyModelIdentity({
     modelLabel: updated.modelLabel,
     modelShortLabel: updated.modelShortLabel,
+    smallModel: updated.smallModel,
     appVersion: state.appVersion,
   });
   els.settingsModal.classList.add("hidden");
@@ -2632,7 +2645,7 @@ api.onEvent("code:updated", (codeState) => {
     state.selectedCodeId = null;
     els.viewerTitle.textContent = "Kod seçilmedi";
     els.viewerSource.textContent = "—";
-    els.viewerCode.textContent = "// İncelemek için bir kod parçası seçin...";
+    els.viewerCode.textContent = tr("// İncelemek için bir kod parçası seçin...");
     els.btnCopySelected.disabled = true;
     els.btnToggleBasketSelected.disabled = true;
     els.btnExplainSelected.disabled = true;

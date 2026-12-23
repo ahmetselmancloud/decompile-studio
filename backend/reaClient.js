@@ -68,6 +68,7 @@ export class ReaClientManager {
     this.transport = null;
     this.status = "stopped"; // stopped | starting | ready | error
     this.availableTools = new Set();
+    this.detailTools = new Set();
     this.lastSettingsKey = "";
   }
 
@@ -134,6 +135,9 @@ export class ReaClientManager {
       await client.connect(transport);
       const listRes = await client.listTools();
       this.availableTools = new Set((listRes?.tools || []).map((t) => t.name));
+      this.detailTools = new Set(
+        (listRes?.tools || []).filter((t) => t.inputSchema?.properties?.detail?.enum?.includes("complete")).map((t) => t.name),
+      );
       this.client = client;
       this.transport = transport;
       this.lastSettingsKey = sig;
@@ -191,6 +195,8 @@ export class ReaClientManager {
 
   async callTool(settings, name, args = {}, timeoutMs = 240_000) {
     const client = await this.ensureConnected(settings);
+    // rea-agents 7: detail verilmezse 32 KB üstü sonuç sessizce özete iner; uygulama tam sonuç bekler.
+    if (this.detailTools.has(name) && args.detail === undefined) args = { ...args, detail: "complete" };
     this.onLog(`[REA ->] ${name}(${JSON.stringify(args).slice(0, 180)})`);
     const result = await client.callTool(
       { name, arguments: args },

@@ -202,6 +202,7 @@
           <div class="welcome-card">
             <h2 class="welcome-title">REA Studio</h2>
             <p id="welcomeLede" class="welcome-lede">Bir hedef seç, ardından incelemek istediğin özelliği anlat.</p>
+            <p class="small-model-note hidden">Bağlı model küçük; kodu yanlış yorumlayabilir. Güvenilir analiz için 30B veya daha büyük bir model bağla.</p>
             <div class="welcome-templates">
               <button class="welcome-template" type="button" data-prompt="Bu hedefteki ana özellikleri çıkar; her biri için dosya, fonksiyon ve kanıt belirt.">
                 <strong>Özellik Çıkar</strong>
@@ -559,6 +560,18 @@
             </select>
           </label>
           <p class="form-hint">Hedef açıkken bir soruda modelin en fazla ne kadar araştıracağı. Model yeterli bulursa daha erken yanıtlar.</p>
+        </div>
+
+        <div class="form-section">
+          <label class="form-group">
+            <span>Denetleyici</span>
+            <select id="setReviewer" class="select-input">
+              <option value="off">Kapalı</option>
+              <option value="model">Bağlı model</option>
+              <option value="cli">CLI modeli</option>
+            </select>
+          </label>
+          <p class="form-hint">Cevabı ikinci bir turda kodla karşılaştırır ve çelişen yerleri gösterir. Yanıt süresi uzar; bulut modelinde kod parçaları sağlayıcıya gider. 14B ve altındaki modellerle çalışmaz.</p>
         </div>
 
         <div id="groupCliConfig" class="form-section hidden">

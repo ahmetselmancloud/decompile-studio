@@ -50,12 +50,15 @@ import {
 import { disassembleFunction, isReaCoreAvailable } from "./reaCoreBridge.js";
 import { resolveModelProfiles } from "./modelProfiles.js";
 import { isSmallModel, isStrataSettings } from "./modelIdentity.js";
+import { buildReviewMessages, formatReview, parseReview, resolveReviewer, smallModelNote } from "./answerReview.js";
 import { WORKSPACE_DIR } from "../config/defaults.js";
 
 function stripAuditBlocks(text) {
   return String(text || "")
     .replace(/\n*(?:---\s*\n*)?(?:#{1,4}\s*)?(?:Kanıt denetimi|Evidence audit)[\s\S]*$/gi, "")
     .replace(/\n*⚠️ \*\*(?:Kanıt kapıları|Evidence gates)[\s\S]*$/g, "")
+    .replace(/\n*---\s*\n### (?:Denetleyici|Reviewer)\n[\s\S]*$/g, "")
+    .replace(/\n*⚠️ _[^\n]*_\s*$/g, "")
     .trim();
 }
 
@@ -936,6 +939,7 @@ const DEPTH_LIMITS = {
   deep: { maxSteps: 14, maxToolCallsTotal: 30, maxSearchCallsPerTurn: 14, maxSearchOnlySteps: 6, maxPlanNudges: 4, minToolCalls: 5, maxWallMs: 480_000, researchSteps: 8, researchToolCalls: 20 },
 };
 
+const REVIEW_TIMEOUT_MS = 240_000;
 const HYPOTHESIS_NOTE =
   "⚠️ **Hipotez:** Bu yanıt kanıt kapısından geçemedi ve bir düzeltme turu yetmedi. Aşağıda işaretlenen iddialar doğrulanmadı.";
 
@@ -2257,7 +2261,7 @@ export class AgentOrchestrator {
    * Kanıt kapısından geçemeyen yanıta tek bir onarım hakkı verir. İkinci kez de geçemezse yanıt
    * hipotez olarak etiketlenir. `regenerate(prompt)` araçsız, akışsız bir model çağrısıdır.
    */
-  async _finalizeAnswer({ text, corpus, emit, signal = null, regenerate }) {
+  async _finalizeAnswer({ text, corpus, emit, signal = null, regenerate, review = null }) {
     let answer = String(text || "");
     let rejected = rejectedClaims(this._runGates(answer, corpus));
     if (rejected.length && !signal?.aborted) {
@@ -2275,7 +2279,40 @@ export class AgentOrchestrator {
       if (rejected.length) answer = `${tr(HYPOTHESIS_NOTE)}\n\n${answer}`;
       emit("answer_replace", { text: answer });
     }
-    return this._applyClaimAudit(answer, corpus, emit);
+    const audited = this._applyClaimAudit(answer, corpus, emit);
+    if (!review) return audited;
+    const final = `${audited}${await this._reviewAnswer({ ...review, answer, corpus, emit, signal })}`;
+    if (final !== audited) emit("answer_replace", { text: final });
+    return final;
+  }
+
+  /** Cevabı ikinci bir model turuyla kodla karşılaştırır; küçük modelin cevabına uyarı ekler. */
+  async _reviewAnswer({ baseUrl, modelId, settings, question, answer, corpus, emit, signal }) {
+    const note = isSmallModel(settings, modelId) ? smallModelNote() : "";
+    const reviewer = resolveReviewer(settings, modelId);
+    if (!reviewer || !corpus.length || !answer.trim()) return note;
+    if (reviewer.blocked) return formatReview(reviewer) + note;
+    emit("status", "Denetleyici cevabı kodla karşılaştırıyor…");
+    const timeout = AbortSignal.timeout(REVIEW_TIMEOUT_MS);
+    let result;
+    try {
+      const turn = await this._callModelStream({
+        baseUrl,
+        modelId,
+        settings: { ...reviewer.settings, enableThinking: false },
+        messages: buildReviewMessages({ question, answer, corpus }),
+        tools: null,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        emit: () => {},
+        maxTokens: 2048,
+        temperature: 0,
+      });
+      result = parseReview(turn.content, corpus) || { error: tr("Model okunur bir sonuç yazmadı.") };
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      result = { error: timeout.aborted ? tr("Süre doldu.") : tr(err?.message || String(err)) };
+    }
+    return formatReview(result) + note;
   }
 
   /** Onarım çağrısı: aynı konuşma, reddedilen iddialar, araç yok; belirteçler ekrana akmaz. */
@@ -3046,6 +3083,7 @@ export class AgentOrchestrator {
       corpus: auditCorpus,
       emit,
       signal,
+      review: target ? { baseUrl, modelId, settings, question: userMessage } : null,
       regenerate: this._regenerator({
         ...{ baseUrl, modelId, settings, signal, emit },
         messages: maskOldObservations(messages, { keepRecentTurns: 3 }),
@@ -3120,6 +3158,16 @@ export class AgentOrchestrator {
       });
     };
 
+    // Görev adımları yalnızca IL2CPP oyunlarına özgü; diğer hedefler doğrudan sohbet turuna gider.
+    if (target && !target.il2cppIndex?.ok) {
+      const text = await this.runChatTurn({ settings, history, userMessage, signal, emit, recentActivity, evidenceCorpus });
+      return {
+        text,
+        evidence: { requested: wantsCodeEvidence(userMessage), codeCount: null, blockers: [], mode: "chat" },
+        mode: "chat",
+      };
+    }
+
     emit("task_start", {
       id: taskId,
       title: userMessage,
@@ -3148,17 +3196,6 @@ export class AgentOrchestrator {
       kind: "plan",
       terms: plan.searchTerms,
     });
-
-    if (!target.il2cppIndex?.ok) {
-      addStep("Hedef katmanı", "warn", "Bu hedefte IL2CPP indeksi yok; normal sohbet moduna geçiliyor.");
-      finish("fallback", "IL2CPP indeksi yok.");
-      const text = await this.runChatTurn({ settings, history, userMessage, signal, emit, recentActivity, evidenceCorpus });
-      return {
-        text,
-        evidence: { requested: wantsCodeEvidence(userMessage), codeCount: null, blockers: [], mode: "chat" },
-        mode: "chat",
-      };
-    }
 
     // 1) Tek arama turu — her kavram için bir kez, yerel indekste.
     const candidates = new Map();
@@ -3315,6 +3352,7 @@ export class AgentOrchestrator {
     // 6) Model yalnızca kanıtı açıklar; araç seçme yetkisi yok.
     let text = "";
     let regenerate = async () => "";
+    let review = null;
     if (codeCount > 0) {
       addStep("Model kanıtı açıklıyor", "running", "Çıkarılan gerçek kodlar modele verildi; sadece açıklama isteniyor.", {
         kind: "explain",
@@ -3351,6 +3389,7 @@ export class AgentOrchestrator {
         text = (turns.content || "").trim();
         if (!text) throw new Error("Model boş açıklama döndürdü.");
         regenerate = this._regenerator({ baseUrl, modelId, settings, messages, answer: text, signal, emit });
+        review = { baseUrl, modelId, settings, question: userMessage };
         addStep("Açıklama hazır", "ok", `${text.length.toLocaleString(locale())} karakter`, {
           kind: "explain",
         });
@@ -3387,7 +3426,7 @@ export class AgentOrchestrator {
           content: JSON.stringify(typeInfo).slice(0, 20_000),
         })),
       ];
-      text = await this._finalizeAnswer({ text, corpus: auditCorpus, emit, signal, regenerate });
+      text = await this._finalizeAnswer({ text, corpus: auditCorpus, emit, signal, regenerate, review });
     }
 
     // Kod çıktıysa mekanizmayı model anlattı; kanıt özeti her durumda görünür.

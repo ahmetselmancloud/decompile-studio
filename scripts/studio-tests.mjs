@@ -16,6 +16,8 @@ import {
   listDirectorySourceFiles,
   readDirectoryTextFile,
 } from "../backend/codeExtractor.js";
+import { ReaClientManager } from "../backend/reaClient.js";
+import { formatReview, parseReview, resolveReviewer } from "../backend/answerReview.js";
 import { TargetSession, unwrapReaData } from "../backend/targetResolver.js";
 import { AgentOrchestrator, getToolsForTarget, loopStart } from "../backend/agentOrchestrator.js";
 import {
@@ -30,6 +32,7 @@ import {
 import {
   CLI_PROVIDERS,
   buildCliPrompt,
+  createOpencodeReader,
   listCliModels,
   parseCliToolCalls,
   runCliCompletion,
@@ -4039,7 +4042,34 @@ test("küçük model ayrımı motora değil modelin boyutuna bakar", () => {
   assert.equal(embedded("D:/m/Qwen3-30B-A3B-Q4.gguf"), false);
   assert.equal(isSmallModel({ engineMode: "external" }, "llama3.1:8b"), true);
   assert.equal(isSmallModel({ engineMode: "external" }, "sonnet"), false);
-  assert.equal(isSmallModel({ engineMode: "cli", cliModel: "x-7b" }), false);
+  assert.equal(isSmallModel({ engineMode: "cli", cliModel: "x-7b" }), true);
+  assert.equal(isSmallModel({ engineMode: "cli", cliModel: "" }), false);
+});
+
+test("denetleyici küçük modelle çalışmaz; kod satırı gösteremeyen itiraz atılır", () => {
+  const small = { engineMode: "embedded", modelPath: "D:/m/x-7b.gguf" };
+  assert.equal(resolveReviewer(small), null);
+  assert.deepEqual(resolveReviewer({ ...small, reviewer: "model" }), { blocked: true });
+  assert.equal(resolveReviewer({ ...small, reviewer: "cli", cliModel: "p/x-31b" }).settings.engineMode, "cli");
+  const corpus = [{ content: '{"code":"0x1370 mov eax,5Ah\\n0x1375 lea r9,[4000h]"}' }];
+  const item = (evidence) => ({ claim: "key starts at 4000h", problem: "It starts at 5Ah.", evidence });
+  const review = parseReview(`Result: ${JSON.stringify([item("0x1370  mov eax,5Ah"), item("mov ebx,1")])}`, corpus);
+  assert.equal(review.issues.length, 1);
+  assert.equal(review.dropped, 1);
+  assert.match(formatReview(review), /\n\n---\n### Denetleyici\n[\s\S]*5Ah/);
+  assert.equal(parseReview("no problem found", corpus), null);
+  assert.deepEqual(parseReview("[]", corpus), { issues: [], dropped: 0 });
+});
+
+await testAsync("rea-agents büyük sonuçları özetlemesin: detail destekleyen araçtan tam sonuç istenir", async () => {
+  const mgr = new ReaClientManager();
+  const sent = [];
+  mgr.ensureConnected = async () => ({ callTool: async (req) => (sent.push(req.arguments), { content: [] }) });
+  mgr.detailTools = new Set(["search_strings"]);
+  await mgr.callTool({}, "search_strings", { pattern: "x" });
+  await mgr.callTool({}, "search_strings", { pattern: "x", detail: "summary" });
+  await mgr.callTool({}, "close_binary", {});
+  assert.deepEqual(sent, [{ pattern: "x", detail: "complete" }, { pattern: "x", detail: "summary" }, {}]);
 });
 
 await testAsync("örnekleme ayarını reddeden bulut modeli o alanlar olmadan yeniden denenir", async () => {
@@ -4670,6 +4700,22 @@ test("evidenceGates kenar kapısı ters yönü ve kardeşi, sayı kapısı başk
   }
 });
 
+await test("OpenCode'da doğrudan yapılan araç çağrısı bizim araca çevrilir, tanınmayan ad çevrilmez", () => {
+  const line = (type, part) => `${JSON.stringify({ type, part })}\n`;
+  const use = (tool, input) => line("tool_use", { tool, state: { status: "error", input } });
+  let streamed = "";
+  const reader = createOpencodeReader([{ function: { name: "decompile_function" } }], (t) => (streamed += t));
+  const all = line("text", { text: "Bakıyorum." }) + use("shell", { command: "dir" }) + line("step_finish", {});
+  reader.push(all.slice(0, 25));
+  reader.push(all.slice(25));
+  assert.equal(reader.out.ready, false);
+  reader.push(line("text", { text: '```tool_call\n{"name":"x"}\n```' }));
+  reader.push(use("decompile_function", { procedure: "f" }) + line("step_finish", {}));
+  assert.equal(streamed, "Bakıyorum.");
+  assert.equal(reader.out.ready, true);
+  assert.deepEqual(reader.out.toolCalls.map((c) => c.function), [{ name: "decompile_function", arguments: '{"procedure":"f"}' }]);
+});
+
 await testAsync("runCliCompletion CLI'yı boş geçici klasörde ve en kısıtlı bayraklarla çalıştırır", async () => {
   const mock = path.join(TMP, "mock-cli-lock.mjs");
   fs.writeFileSync(
@@ -4683,6 +4729,7 @@ process.stdin.on("end", () => console.log(JSON.stringify({ cwd: process.cwd(), f
     const r = await runCliCompletion({
       settings: { engineMode: "cli", cliProvider, _testCliScript: mock },
       messages: [{ role: "user", content: "x" }],
+      tools: null,
     });
     return JSON.parse(r.content);
   };
@@ -4698,6 +4745,7 @@ process.stdin.on("end", () => console.log(JSON.stringify({ cwd: process.cwd(), f
   const opencode = await call("opencode");
   assert.ok(opencode.config.policies.some((p) => p.action === "tool.use" && p.resource === "*" && p.effect === "deny"));
   assert.ok(opencode.config.policies.every((p) => p.effect === "deny"));
+  assert.equal(opencode.config.permission["*"], "deny");
   const old = path.join(TMP, "opencode-old.cmd");
   fs.writeFileSync(old, "@echo 1.4.0");
   await assert.rejects(
@@ -5268,7 +5316,7 @@ await testAsync("plan yazıp duran model: araç zorlanır, boş özet bulgularla
 
   const placeholder = '```json\n{"name":"search_files","arguments":{"query":"<dosya-adı>"}}\n```';
   const embedded = await run([toolCall, { content: placeholder, toolCalls: [] }, { ...plan, content: `${plan.content} ${"Sonra kodu okuruz. ".repeat(40)}` }, { content: "Kısa yanıt.", toolCalls: [] }], { engineMode: "embedded" });
-  assert.equal(embedded.text, "Kısa yanıt.");
+  assert.match(embedded.text, /^Kısa yanıt\.\n\n⚠️ _[^\n]*küçük bir model[^\n]*_$/);
   assert.equal(embedded.calls[3].messages.length, 2, "küçük model geçmişsiz özetler");
 
   const failed = await run([toolCall, plan, plan, plan, plan]);
@@ -5581,6 +5629,9 @@ test("disassembly'deki MASM onaltılık sabit adres kanıtı sayılır", () => {
   assert.deepEqual(check("Sabitler 0x80078071 ve 0xFFF1; adres 0x80078072."), ["0x80078072"]);
   const { claims } = auditTextClaims("Modülüs 65521, blok 5552, yanlış 65535, küçük 16.", [{ id: "k", content: "imul edx,0FFF1h\ncmp r8,0x15B0\nshr edx,10h" }]);
   assert.deepEqual(claims.filter((c) => c.status === "verified").map((c) => c.value), [65521, 5552]);
+  const small = auditTextClaims("It XORs **31 bytes**, not 32.", [{ id: "k", content: "sub rsp,20h\nmov eax,1Fh" }]).claims;
+  assert.deepEqual(small.map((c) => [c.kind, c.value, c.status]), [["number", 31, "verified"], ["number", 32, "unverified"]]);
+  assert.match(`Son cümle.${formatClaimAudit(auditTextClaims("31 bayt", []))}`, /cümle\.\n\n---/);
 });
 
 test("metin içindeki JSON araç çağrısı gerçek çağrıya döner; bilinmeyen araç ve sıradan JSON dönmez", () => {

@@ -187,7 +187,7 @@ export function buildCliPrompt(messages = [], tools = []) {
     parts.push(
       [
         "[INSTRUCTIONS]",
-        "Your own built-in tools are disabled and will fail. Use only the tools listed below.",
+        "You have no native function calls here; they fail. The tools below work only as text blocks.",
         "To call a tool, output a block exactly like this:",
         `${FENCE}tool_call`,
         '{"name": "<tool name>", "arguments": {...}}',
@@ -227,9 +227,59 @@ export function parseCliToolCalls(text = "") {
   return { cleanText: cleanText.trim(), toolCalls };
 }
 
+/**
+ * OpenCode `--format json` satırlarını okur. Bazı modeller uygulamanın araçlarını metin bloğu yerine
+ * doğrudan çağırıyor; OpenCode bunları "No tool named" ile reddeder. Listemizdeki adlar burada
+ * gerçek çağrıya çevrilir, izin denetimi çağıranda aynen işler.
+ */
+export function createOpencodeReader(tools = [], onText = () => {}) {
+  const known = new Set(tools.map((t) => (t.function || t).name));
+  const out = { text: "", error: "", toolCalls: [], ready: false };
+  let buffer = "";
+  const readLine = (line) => {
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      event = null;
+    }
+    const part = event?.part;
+    if (!event?.type) {
+      out.text += line;
+      onText(line);
+    } else if (event.type === "text" && !out.toolCalls.length) {
+      out.text += part?.text || "";
+      onText((part?.text || "").split(`${FENCE}tool_call`)[0]);
+    } else if (event.type === "error") {
+      out.error = event.error?.message || "";
+    } else if (event.type === "tool_use" && known.has(part?.tool)) {
+      out.toolCalls.push({
+        id: `cli_native_${out.toolCalls.length}`,
+        type: "function",
+        function: { name: part.tool, arguments: JSON.stringify(part.state?.input || {}) },
+      });
+    } else if (event.type === "step_finish" && out.toolCalls.length) out.ready = true;
+  };
+  return {
+    out,
+    push(chunk) {
+      buffer += chunk;
+      const lines = buffer.split(/(?<=\n)/);
+      buffer = lines.at(-1).endsWith("\n") ? "" : lines.pop();
+      lines.forEach(readLine);
+    },
+    end() {
+      if (buffer) readLine(buffer);
+      buffer = "";
+    },
+  };
+}
+
 // İstem, incelenen dosyadan gelen metin taşır: CLI bu metinle kandırılsa bile araç çalıştıramamalıdır.
 // OpenCode 2 çalışma klasöründeki opencode.json'u uygulamıyor; yasak yalnızca ortam değişkeniyle işliyor (gerçek CLI ile denendi).
+// permission: yerleşik araçları modele hiç göstermez; görürse uygulamanın araçlarını da onlar gibi çağırıp hata alıyordu.
 const OPENCODE_LOCK = JSON.stringify({
+  permission: { "*": "deny" },
   policies: ["tool.use", "mcp.use", "skill.use", "websearch.use"].map((action) => ({ action, resource: "*", effect: "deny" })),
 });
 const lockCapable = new Set();
@@ -248,7 +298,7 @@ export function buildCliArgs(providerId, model = "") {
   const modelArgs = (flag) => (model ? [flag, model] : []);
   const argsByProvider = {
     // Arka plan servisi yerine özel sunucu: yasak bu sürecin ortamından okunur.
-    opencode: ["run", "--standalone", ...modelArgs("--model")],
+    opencode: ["run", "--standalone", "--format", "json", ...modelArgs("--model")],
     claude: [
       "-p",
       ...modelArgs("--model"),
@@ -263,13 +313,14 @@ export function buildCliArgs(providerId, model = "") {
 export async function runCliCompletion({
   settings = {},
   messages = [],
-  tools = [],
+  tools: toolList = null,
   signal = null,
   onToken = () => {},
 } = {}) {
   const providerId = CLI_PROVIDERS[settings.cliProvider] ? settings.cliProvider : "opencode";
   const provider = CLI_PROVIDERS[providerId];
   const model = String(settings.cliModel || "").trim();
+  const tools = toolList || []; // düzeltme ve özet turları null gönderir
 
   if (model && !SAFE_MODEL.test(model)) {
     throw new Error("Geçersiz CLI model adı.");
@@ -301,6 +352,14 @@ export async function runCliCompletion({
     let settled = false;
     let stdout = "";
     let stderr = "";
+    const emit = (text) => {
+      try {
+        onToken(text);
+      } catch {
+        // ignore listener errors
+      }
+    };
+    const reader = providerId === "opencode" ? createOpencodeReader(tools, emit) : null;
 
     const cleanup = () => {
       if (signal) signal.removeEventListener("abort", onAbort);
@@ -335,11 +394,17 @@ export async function runCliCompletion({
     proc.stderr.setEncoding("utf8");
 
     proc.stdout.on("data", (chunk) => {
-      stdout += chunk;
-      try {
-        onToken(chunk);
-      } catch {
-        // ignore listener errors
+      if (!reader) {
+        stdout += chunk;
+        return emit(chunk);
+      }
+      reader.push(chunk);
+      // Çağrı alındı; OpenCode aynı aracı yeniden denemesin diye süreç burada biter.
+      if (reader.out.ready && !settled) {
+        settled = true;
+        cleanup();
+        killTree(proc);
+        resolve({ content: reader.out.text.trim(), reasoning: "", toolCalls: reader.out.toolCalls });
       }
     });
     proc.stderr.on("data", (chunk) => {
@@ -357,8 +422,11 @@ export async function runCliCompletion({
       if (settled) return;
       settled = true;
       cleanup();
-      if (code !== 0) {
-        const snippet = (stderr || stdout).trim().slice(-500);
+      reader?.end();
+      if (reader) stdout = reader.out.text;
+      if (reader?.out.toolCalls.length) return resolve({ content: stdout.trim(), reasoning: "", toolCalls: reader.out.toolCalls });
+      if (code !== 0 || reader?.out.error) {
+        const snippet = (reader?.out.error || stderr || stdout).trim().slice(-500);
         return reject(new Error(`${provider.label} çıkış kodu ${code}: ${snippet}`));
       }
       const { cleanText, toolCalls } = parseCliToolCalls(stdout);

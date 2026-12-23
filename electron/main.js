@@ -37,7 +37,7 @@ import { createResearchToolExecutor, getResearchToolDefs } from "../backend/rese
 import { runHealthCheck } from "../backend/healthCheck.js";
 import { checkToolUpdates, detectExternalTools } from "../backend/toolManager.js";
 import { JobQueue } from "../backend/jobQueue.js";
-import { isStrataSettings, modelDisplayName, modelShortName } from "../backend/modelIdentity.js";
+import { isSmallModel, isStrataSettings, modelDisplayName, modelShortName } from "../backend/modelIdentity.js";
 import { discoverStrataServer } from "../backend/strataServer.js";
 import crypto from "node:crypto";
 import { captureAdbScreenshot } from "../backend/screenCapture.js";
@@ -68,6 +68,7 @@ function modelIdentityPayload() {
     appVersion: app.getVersion(),
     modelLabel: modelDisplayName(currentSettings, discoveredName),
     modelShortLabel: modelShortName(currentSettings, 46, discoveredName),
+    smallModel: isSmallModel(currentSettings, discoveredName),
   };
 }
 

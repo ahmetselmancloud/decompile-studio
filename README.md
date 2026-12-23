@@ -1,150 +1,64 @@
 <div align="center">
 
-<img src="docs/assets/logo.png" alt="REA Studio logo" width="92" />
+<img src="docs/assets/logo.png" alt="REA Studio logo" width="84" />
 
 <h1>REA Studio</h1>
 
-**A Windows reverse engineering workbench where every AI claim has to point at evidence.**
+**Ask an AI what a Windows program does, and see the code behind every answer.**
 
 <p>
-  <a href="https://github.com/ahmetselmancloud/rea-studio/releases/latest"><img src="https://img.shields.io/badge/version-1.6.1-27272c?style=flat-square" alt="Version 1.6.1" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4?style=flat-square" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/Electron-45-47848F?style=flat-square" alt="Electron 45" />
-  <img src="https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square" alt="Node 22.13+" />
-  <img src="https://img.shields.io/badge/tests-222%20passing-3fb950?style=flat-square" alt="222 passing tests" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square" alt="MIT License" /></a>
+  <a href="https://github.com/ahmetselmancloud/rea-studio/releases/latest"><img src="https://img.shields.io/github/v/release/ahmetselmancloud/rea-studio?style=flat-square&color=27272c&label=release" alt="Latest release" /></a>
+  <img src="https://img.shields.io/badge/Windows-x64-27272c?style=flat-square" alt="Windows x64" />
+  <img src="https://img.shields.io/badge/tests-225%20passing-27272c?style=flat-square" alt="225 passing tests" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-27272c?style=flat-square" alt="MIT License" /></a>
 </p>
 
-### [**Download for Windows (v1.6.1)**](https://github.com/ahmetselmancloud/rea-studio/releases/latest)
+### [**Download for Windows**](https://github.com/ahmetselmancloud/rea-studio/releases/latest)
 
-[What's New](#whats-new-in-v16) · [Features](#features) · [Quick Start](#quick-start) · [LLM Backends](#llm-backends) · [Supported Targets](#supported-targets) · [Shortcuts](#keyboard-shortcuts) · [Security & Privacy](#security--privacy)
+[How it works](#how-it-works) · [Features](#features) · [Quick start](#quick-start) · [Models](#models) · [Privacy](#security-and-privacy)
 
 </div>
 
 <br />
 
 <p align="center">
-  <img src="docs/assets/screenshot-workbench.png" alt="REA Studio with zlib1.dll open: function list on the left, disassembly of adler32_z on the right" width="100%" />
+  <img src="docs/assets/demo.gif" alt="REA Studio opens a small DLL, the model reads the function and explains how the hidden note is decrypted" width="100%" />
 </p>
 
-<br />
+<p align="center"><sub>Real recording with a 31B model. The two-minute wait is sped up. The answer matches the <a href="examples/secret-note/secret_note.c">source code</a> of the example.</sub></p>
 
-<table align="center">
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/assets/screenshot-plan.png" alt="Investigation Plan and Module Sub-Chats" /><br />
-      <sub><b>Investigation Plan</b> · module checklist and sub-chats</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/assets/screenshot-knowledge.png" alt="Knowledge and Code Center" /><br />
-      <sub><b>Knowledge Center</b> · code, evidence, observations, and questions</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
-      <img src="docs/assets/screenshot-settings.png" alt="Settings with three themes: Obsidian, Light and Warm Sand" width="50%" /><br />
-      <sub><b>Settings</b> · 3 themes, transparent sidebar, and tool auto-detection</sub>
-    </td>
-  </tr>
-</table>
+## How it works
 
----
+1. **Open a program.** A built-in analyzer lists its functions, strings and imports, usually in under a second.
+2. **Ask in plain language.** The model looks up functions, reads the disassembly and follows references with read-only tools.
+3. **Check the answer.** Addresses, numbers and names in the answer are compared with the code that was read. Anything that is not found there is marked as unverified.
 
-## Overview
+The check has a limit: it shows that a number or name really appears in the code, not that the explanation is right. For that, turn on the optional reviewer: a second pass by a larger model that looks for statements the code contradicts and shows the line.
 
-REA Studio is a Windows desktop workbench for understanding software you are allowed to analyze. It pairs fast static analysis with an LLM agent connected to the `rea-agents` MCP server (207 tools), and keeps every claim tied to collected evidence.
-
-> **Language:** the app is available in English and Turkish. It follows your system language; change it in Settings → Appearance.
-
-The interface is built as a calm, minimalist Windows desktop application: an integrated frameless titlebar with theme-matched window controls, collapsible Target (`Ctrl+B`) and Inspector panels, a 2-segment **Deep / Clean Room** mode switcher, a unified Engine Status popover, **3 visual themes** (*Obsidian Dark*, *Light*, *Warm Sand*) with an optional frosted transparent sidebar, and automatic external tool detection & release update checking.
-
-## What's New in v1.6
-
-- **`rea-core.exe` (Rust):** PE parsing, indexing and disassembly run in a separate, memory-limited process. On a 365 MB `msedge.dll` it indexes about 4.7 million references while the UI thread never blocks for more than 26 ms.
-- **Checked against objdump:** calls, import calls, tail calls and leaf functions match `objdump` exactly on the first 512 KB of code in 8 test binaries.
-- **Evidence gates with one repair turn:** an answer that fails the checks is corrected once. If it still fails, it is labelled a hypothesis.
-- **Tool approval:** once the agent has read data from a target, any tool that is not read-only needs your approval.
-- **Safer storage:** project data lives in its own database with daily backups. Indexes and caches are separate and can be rebuilt.
-- **Persistent Ghidra:** one JVM stays open per target, so repeat decompiles take milliseconds instead of seconds.
-
-Measure it yourself with `npm run eval` (needs `objdump`) and `node scripts/scale-benchmark.mjs`. The eval covers the tools and evidence gates, not the language model.
+<p align="center">
+  <img src="docs/assets/screenshot-answer.png" alt="A finished answer with its evidence check, next to the disassembly it is based on" width="100%" />
+</p>
 
 ## Features
 
-### 3-Tier Fast Deep Analysis
-
-Start with instant answers and escalate only when needed: `PE < 1s → Rizin 3–8s → Targeted Ghidra`.
-
-| Tier | Engine | What you get |
-|---|---|---|
-| 1 | Built-in PE analyzer (< 1s) | PE32/PE32+ metadata, entropy and packer detection, imports/exports, full ASCII and UTF-16LE string scan, x86 VA XREF scan |
-| 2 | Rizin (3–8s) | One-click `aa;aac` analysis with a persistent SHA-256 disk cache |
-| 3 | Targeted Ghidra | Fallback for deep targets, run with `MAXMEM=6G` |
-
-### Investigation Plan & Module Sub-Chats
-
-Break a large binary or app into a persistent module checklist. Excluded areas such as billing and licensing are skipped automatically. Run each module in its own sub-chat tab, either manually or sequentially with **Autopilot**.
-
-### Clean Room & Deep Modes
-
-- **Clean Room** blocks source and decompile tools. The agent relies strictly on observed UI, screenshots, and notes.
-- **Deep** enables full binary and source inspection.
-
-### Rebuild Studio
-
-Follow the `Study → Spec → Build` flow. REA Studio generates a structured `SPEC.md` from verified evidence, then scaffolds a fresh original project through your connected coding CLI: `Claude Code`, `OpenCode`, `Codex`, or `Gemini`.
-
-### Evidence Ledger, Verification Gate & Anti-Hallucination
-
-Claims are checked against collected code and observation evidence.
-
-- Conflict detection across evidence
-- XREF, flow, and constant extraction
-- OCR screenshot annotation
-- Export to Markdown, CSV, and JSON
-
-## LLM Backends
-
-Six backend categories, configured from Settings.
-
-| Category | Examples | Notes |
-|---|---|---|
-| Embedded Local GGUF | `llama-server` | Any GGUF model; found automatically in LM Studio, or pick the files yourself |
-| Local OpenAI-Compatible Servers | LM Studio, Ollama, `llama.cpp`, vLLM | Point at any local OpenAI-style endpoint |
-| Strata Local Server | Strata | Auto port and model discovery via `/api/serving`; never closes Strata |
-| Cloud OpenAI-Compatible APIs | OpenAI, Anthropic, OpenCode Zen, OpenRouter, DeepSeek, Groq, Mistral, xAI, Google Gemini | Live **Fetch Models** picker (`/v1/models`), Bearer auth |
-| Local Subscription Proxies | CLIProxyAPI, LiteLLM | Route subscription access through a local proxy |
-| CLI & Subscription Engines | OpenCode CLI (2.0 or newer), Claude Code CLI, Gemini CLI, Codex CLI | Zero local VRAM overhead, live model dropdown |
-
-## Supported Targets
-
-| Target | Details |
+| | |
 |---|---|
-| Windows executables | `.exe` / `.dll` (C/C++/Go/Rust) |
-| Electron apps | `app.asar` / JavaScript |
-| Unity .NET | `Assembly-CSharp.dll` |
-| Running Windows processes | Attach to live processes |
-| Android via ADB | Package browser, foreground capture, APK pull, IL2CPP, React Native Hermes, DEX/JADX |
+| **Fast on big files** | The Rust core indexes about 4.7 million references in a 365 MB `msedge.dll` while the window stays responsive. |
+| **Checked against objdump** | Calls, import calls, tail calls and leaf functions match `objdump` exactly on the first 512 KB of code in 8 test binaries. |
+| **Goes deeper when needed** | Optional Rizin and Ghidra analysis. Ghidra stays open, so repeat decompiles are quick. |
+| **Optional reviewer** | A second pass compares the finished answer with the code. Objections that cannot point to a real code line are dropped. |
+| **You approve risky steps** | After the model has read data from a target, any tool that is not read-only needs your approval. |
+| **Large projects** | Split a program into modules, give each one its own chat, or let Autopilot work through them. |
+| **Clean Room mode** | Blocks source and decompile tools. The model works only from what you observe on screen. |
+| **Rebuild Studio** | Turns verified evidence into a `SPEC.md`, then starts a new project with your coding CLI. |
 
-## Keyboard Shortcuts
+## Quick start
 
-| Shortcut | Action |
-|---|---|
-| `Ctrl+1` | Inspect |
-| `Ctrl+2` | Investigation Plan |
-| `Ctrl+3` | Code & Evidence Center |
-| `Ctrl+4` | Rebuild Studio |
-| `Ctrl+B` | Toggle Left Target Sidebar |
-| `Ctrl+,` | Settings |
-| `Esc` | Close active modal / popover |
-
-## Quick Start
-
-**Requirements:** Windows 10/11 (x64) and one model source: LM Studio, a llama.cpp `llama-server.exe` with a GGUF model, an API, or one of the CLIs above. Building from source also needs Node.js 22.13+.
+**Requirements:** Windows 10/11 (x64) and one model source: LM Studio, a llama.cpp `llama-server.exe` with a GGUF model, an API, or one of the CLIs listed under [Models](#models). Building from source also needs Node.js 22.13+.
 
 ### Option A: Download the release
 
-1. Download `REA-Studio-v1.6.1-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/rea-studio/releases/latest).
+1. Download `REA-Studio-v1.6.2-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/rea-studio/releases/latest).
 2. Extract the archive.
 3. Run `REA Studio.exe`. The build is not code-signed, so Windows SmartScreen may warn you.
 
@@ -158,33 +72,81 @@ npm run build:core   # needs Rust; builds native/rea-core
 npm start
 ```
 
-Run the test suite (222 automated tests) and build a package:
+Run the test suite (225 automated tests) and build a package:
 
 ```bash
 npm test
 npm run package
 ```
 
-## Tech Stack
+### Try the example
 
-- **Shell:** Electron 45
-- **Runtime:** Node.js 22.13+ (ESM, `node:sqlite`)
-- **Agent tooling:** `rea-agents` MCP (207 tools)
-- **Analysis core:** Rust (`native/rea-core`)
-- **Storage:** SQLite + FTS5
-- **Quality:** 222 automated tests (`npm test`), 60-question ground-truth eval (`npm run eval`)
+[`examples/secret-note`](examples/secret-note) is the small DLL from the clip, with its source. Open `secret_note.dll` and ask how `reveal_note` works, then compare the answer with [`secret_note.c`](examples/secret-note/secret_note.c).
 
-## Security & Privacy
+## Models
 
-- **Local-first:** all data is stored in local SQLite databases. If you pick a cloud model or CLI engine, the prompts, including code excerpts, go to that provider.
-- **Settings stay yours:** `config/user-settings.json` is gitignored and excluded from packaged releases.
-- **No telemetry.**
+You choose the model. Size matters more than anything else here:
+
+| Model size | What to expect |
+|---|---|
+| **14B or smaller** | Fine for finding functions and strings. Often misreads code, so the app shows a warning and does not let it act as the reviewer. |
+| **About 30B** | The smallest size we suggest for explaining code. A 31B model solved the example above; a 7B model got the starting key wrong. |
+| **70B or larger, or a large cloud model** | Our suggestion for long functions and questions that span several files. We have not measured this size yet. |
+
+These are guidelines from a few small tests, not a benchmark. Local models keep code on your PC; cloud models usually answer better.
+
+<details>
+<summary><b>All supported model sources</b></summary>
+
+| Category | Examples | Notes |
+|---|---|---|
+| Embedded Local GGUF | `llama-server` | Any GGUF model; found automatically in LM Studio, or pick the files yourself |
+| Local OpenAI-Compatible Servers | LM Studio, Ollama, `llama.cpp`, vLLM | Point at any local OpenAI-style endpoint |
+| Strata Local Server | Strata | Auto port and model discovery via `/api/serving`; never closes Strata |
+| Cloud OpenAI-Compatible APIs | OpenAI, Anthropic, OpenCode Zen, OpenRouter, DeepSeek, Groq, Mistral, xAI, Google Gemini | Live **Fetch Models** picker (`/v1/models`), Bearer auth |
+| Local Subscription Proxies | CLIProxyAPI, LiteLLM | Route subscription access through a local proxy |
+| CLI & Subscription Engines | OpenCode CLI (2.0 or newer), Claude Code CLI, Gemini CLI, Codex CLI | Zero local VRAM overhead, live model dropdown |
+
+</details>
+
+## Supported targets
+
+| Target | Details |
+|---|---|
+| Windows executables | `.exe` / `.dll` (C/C++/Go/Rust) |
+| Electron apps | `app.asar` / JavaScript |
+| Unity .NET | `Assembly-CSharp.dll` |
+| Running Windows processes | Attach to live processes |
+| Android via ADB | Package browser, foreground capture, APK pull, IL2CPP, React Native Hermes, DEX/JADX |
+
+<details>
+<summary><b>Keyboard shortcuts</b></summary>
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+1` | Inspect |
+| `Ctrl+2` | Investigation Plan |
+| `Ctrl+3` | Code & Evidence Center |
+| `Ctrl+4` | Rebuild Studio |
+| `Ctrl+B` | Toggle Left Target Sidebar |
+| `Ctrl+,` | Settings |
+| `Esc` | Close active modal / popover |
+
+</details>
+
+## Security and privacy
+
+- **Local by default:** projects are stored in local SQLite databases. There is no telemetry.
+- **Cloud models see code:** if you pick a cloud model or CLI engine, your prompts and code excerpts go to that provider.
+- **Your keys stay on your PC:** settings are never part of a release or of this repository.
 - **Use it lawfully:** only analyze software you own or have permission to inspect.
+
+## Built with
+
+Electron 45, Node.js 22.13+, a Rust analysis core (`native/rea-core`), SQLite, and the [`rea-agents`](https://github.com/morluto/rea) MCP server. Check the quality yourself with `npm test` (225 tests) and `npm run eval` (60 questions with known answers, needs `objdump`).
+
+The app is available in English and Turkish.
 
 ## License
 
-Released under the [MIT License](LICENSE).
-
-<div align="center">
-<sub>Feedback and bug reports are welcome in <a href="https://github.com/ahmetselmancloud/rea-studio/issues">Issues</a>.</sub>
-</div>
+[MIT](LICENSE). Bug reports and ideas are welcome in [Issues](https://github.com/ahmetselmancloud/rea-studio/issues).

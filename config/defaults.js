@@ -163,6 +163,7 @@ export function detectEnvironmentDefaults() {
   return {
     engineMode: "embedded", // "embedded" | "external" | "cli"
     researchDepth: "normal", // "quick" | "normal" | "deep": soru başına adım, araç ve süre sınırı
+    reviewer: "off", // "off" | "model" (bağlı model) | "cli": cevabı kodla karşılaştıran ikinci tur
     analysisMode: "deep", // "deep" | "clean-room"
     decompileCacheMaxMb: 2048, // cache.db tavanı; aşılınca en eski kullanılanlar silinir
     language: "", // "" (sistem dili) | "tr" | "en"

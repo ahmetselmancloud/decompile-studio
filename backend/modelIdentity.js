@@ -45,12 +45,13 @@ export function modelDisplayName(settings = {}, discoveredName = "") {
 }
 
 /**
- * Küçük yerel modeller (≤ 14B) daha sıkı yönlendirilir. Boyut adından okunur; adında yazmıyorsa gömülü modelde dosya boyutuna bakılır.
+ * Küçük modeller (≤ 14B) daha sıkı yönlendirilir. Boyut adından okunur; adında yazmıyorsa gömülü modelde dosya boyutuna bakılır.
  */
 export function isSmallModel(settings = {}, modelId = "") {
   const embedded = settings?.engineMode === "embedded";
-  if (!embedded && settings?.engineMode !== "external") return false;
-  const name = embedded ? path.basename(String(settings?.modelPath || "")) : String(modelId || settings?.externalModelName || "");
+  const name = embedded
+    ? path.basename(String(settings?.modelPath || ""))
+    : String(settings?.engineMode === "cli" ? settings.cliModel || "" : modelId || settings?.externalModelName || "");
   const sizes = [...name.matchAll(/(\d+(?:\.\d+)?)b(?![a-z0-9])/gi)].map((m) => Number(m[1]));
   if (sizes.length) return Math.max(...sizes) <= 14;
   if (!embedded) return false;
