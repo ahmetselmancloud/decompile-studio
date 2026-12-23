@@ -27,6 +27,8 @@
 
 <p align="center"><sub>Real recording with a 31B model. The two-minute wait is sped up. The answer matches the <a href="examples/secret-note/secret_note.c">source code</a> of the example.</sub></p>
 
+> REA Studio is an independent project. It uses the open-source [`rea-agents`](https://github.com/morluto/rea) package but is not affiliated with or endorsed by the REA team. Download it only from [this repository](https://github.com/ahmetselmancloud/rea-studio/releases).
+
 ## How it works
 
 1. **Open a program.** A built-in analyzer lists its functions, strings and imports, usually in under a second.
