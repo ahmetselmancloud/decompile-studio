@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "rea-core"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "iced-x86",
  "memmap2",

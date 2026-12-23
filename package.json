@@ -1,7 +1,7 @@
 {
   "name": "rea-studio",
   "productName": "REA Studio",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "license": "MIT",
   "description": "Windows desktop reverse-engineering, Clean Room & Rebuild studio with 3-tier fast analysis (PE/Rizin/Ghidra), REA MCP, and local GGUF / Cloud API / CLI LLM support",
   "main": "electron/main.js",
