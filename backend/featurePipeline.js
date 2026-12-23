@@ -4,6 +4,8 @@
 // aday tipleri puanlar ve decompile edilecek metotları seçeriz. Böylece küçük
 // modellerin "şimdi şunu arayayım" diye dolaşmasına gerek kalmaz.
 
+import { wrapUntrustedData } from "./contextGuard.js";
+
 const DEFAULT_SEARCH_TERMS = [
   "Offer",
   "Trade",
@@ -479,5 +481,5 @@ Eşlenen kavramlar: ${(plan?.searchTerms || []).join(", ")}
 
 Aşağıda uygulamanın Ghidra/IL2CPP hattıyla çıkardığı GERÇEK kod parçaları var. Yalnızca bunları kullan:
 
-${sections.join("\n\n")}`;
+${wrapUntrustedData(sections.join("\n\n"), "decompile")}`;
 }

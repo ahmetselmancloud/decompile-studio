@@ -3,6 +3,26 @@
 
 const MASK_PREFIX = "[GÖZLEM MASKELENDİ";
 
+// Sıfır genişlikli, çift yönlü (BiDi), etiket ve kontrol karakterleri talimat gizlemek için kullanılabilir.
+const INVISIBLE_RE =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|[\u{E0000}-\u{E0FFF}]/gu;
+
+export const revealInvisible = (text) =>
+  String(text ?? "").replace(
+    INVISIBLE_RE,
+    (ch) => `⟦U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}⟧`,
+  );
+
+/** Hedeften gelen metni (string, sembol, kod, source map) talimat sayılmayacak bir zarfa koyar. */
+export function wrapUntrustedData(text, source = "hedef") {
+  const clean = revealInvisible(text)
+    .replace(/<(\/?)\s*untrusted_data/gi, "&lt;$1untrusted_data")
+    // CLI isteminde rol başlığı taklidini önler.
+    .replace(/^\[(SYSTEM|USER|ASSISTANT|TOOL|INSTRUCTIONS)\]/gm, "($1)");
+  const label = revealInvisible(source).replace(/[^\p{L}\p{N}_ .:-]/gu, "_").slice(0, 80);
+  return `<untrusted_data source="${label}">\n${clean}\n</untrusted_data>`;
+}
+
 const oneLine = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
 
 const clip = (text, max) => {
@@ -20,7 +40,7 @@ const textOf = (content) => {
 
 function buildMarker(toolName, content, maxChars) {
   const lines = content.split(/\r?\n/);
-  const first = lines.find((line) => /[\p{L}\p{N}]/u.test(line)) ?? "";
+  const first = lines.find((line) => !line.startsWith("<untrusted_data") && /[\p{L}\p{N}]/u.test(line)) ?? "";
   const head =
     `${MASK_PREFIX} | araç=${clip(oneLine(toolName), 60)} | boyut=${content.length} karakter` +
     ` | satır=${lines.length} | özet: `;

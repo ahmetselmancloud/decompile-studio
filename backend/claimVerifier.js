@@ -16,6 +16,27 @@ const KIND_LABELS = Object.freeze({
 const UNIT_WORDS =
   /(₺|tl|try|\$|€|usd|eur|oran|vergi|indirim|fiyat|ücret|maaş|seviye|gün|saat|adet|düğme|buton|kat|puan|altın|elmas|coin|kredi|enerji|can|hasar)/iu;
 
+// Yanıtta geçen araç adları iddia değildir.
+const INTERNAL_TOOL_NAMES = new Set([
+  "search_strings",
+  "search_functions",
+  "trace_feature",
+  "decompile_function",
+  "get_xrefs",
+  "read_source_file",
+  "search_files",
+  "search_classes",
+  "inspect_class",
+  "decompile_method",
+  "search_il2cpp_types",
+  "inspect_il2cpp_type",
+  "decompile_il2cpp_method",
+  "search_il2cpp_strings",
+  "read_web_source",
+  "add_evidence",
+  "search_evidence",
+]);
+
 function turkishLower(value) {
   return String(value ?? "")
     .toLocaleLowerCase("tr")
@@ -137,26 +158,6 @@ export function extractClaims(text, { maxClaims = 40 } = {}) {
       parseLocalizedNumber(raw),
     ),
   );
-
-const INTERNAL_TOOL_NAMES = new Set([
-  "search_strings",
-  "search_functions",
-  "trace_feature",
-  "decompile_function",
-  "get_xrefs",
-  "read_source_file",
-  "search_files",
-  "search_classes",
-  "inspect_class",
-  "decompile_method",
-  "search_il2cpp_types",
-  "inspect_il2cpp_type",
-  "decompile_il2cpp_method",
-  "search_il2cpp_strings",
-  "read_web_source",
-  "add_evidence",
-  "search_evidence",
-]);
 
   // Çarpanlar: ×0,80, x1.5, 1,5x, çarpan 0.8, 2 kat (x86/x64 CPU mimarileri ve satır başı Markdown '*' hariç)
   add(

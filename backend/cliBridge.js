@@ -224,6 +224,38 @@ export function parseCliToolCalls(text = "") {
   return { cleanText: cleanText.trim(), toolCalls };
 }
 
+// İstem, incelenen dosyadan gelen metin taşır: CLI bu metinle kandırılsa bile araç çalıştıramamalıdır.
+const OPENCODE_DENY_ALL = {
+  $schema: "https://opencode.ai/config.json",
+  permissions: [{ action: "*", resource: "*", effect: "deny" }],
+  policies: ["tool.use", "mcp.use", "skill.use"].map((action) => ({ action, resource: "*", effect: "deny" })),
+};
+
+export function buildCliArgs(providerId, model = "") {
+  const modelArgs = (flag) => (model ? [flag, model] : []);
+  const argsByProvider = {
+    // Arka plan servisi yerine özel sunucu: izin dosyası bu klasörden okunur.
+    opencode: ["run", "--standalone", ...modelArgs("--model")],
+    claude: [
+      "-p",
+      ...modelArgs("--model"),
+      ...["--tools", "", "--strict-mcp-config", "--safe-mode", "--disable-slash-commands", "--no-session-persistence"],
+    ],
+    gemini: [...modelArgs("-m"), "--approval-mode", "plan", "--skip-trust", "-e", "none", "-p", ""],
+    codex: ["exec", ...modelArgs("-m"), "--sandbox", "read-only", "--skip-git-repo-check", "-"],
+  };
+  return argsByProvider[providerId] || argsByProvider.opencode;
+}
+
+/** Her çağrı için boş geçici klasör; CLI proje dosyalarını veya talimat dosyalarını görmez. */
+export function createCliSandbox(providerId) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rea-cli-"));
+  if (providerId === "opencode") {
+    fs.writeFileSync(path.join(dir, "opencode.json"), JSON.stringify(OPENCODE_DENY_ALL), "utf8");
+  }
+  return dir;
+}
+
 export async function runCliCompletion({
   settings = {},
   messages = [],
@@ -247,22 +279,17 @@ export async function runCliCompletion({
     throw new Error(`${provider.label} bulunamadı. Ayarlar → CLI Yolu alanını kontrol edin.`);
   }
 
-  const modelArgs = (flag) => (model ? [flag, model] : []);
-  const argsByProvider = {
-    opencode: ["run", ...modelArgs("--model")],
-    claude: ["-p", ...modelArgs("--model")],
-    gemini: [...modelArgs("-m"), "-p", ""],
-    codex: ["exec", ...modelArgs("-m"), "-"],
-  };
-  const args = argsByProvider[providerId] || argsByProvider.opencode;
-
   const cmd = useTestScript ? process.execPath : binary;
-  const finalArgs = useTestScript ? [settings._testCliScript] : args;
   const shell = !useTestScript && IS_WIN && /\.(cmd|bat)$/i.test(binary);
+  const cliArgs = buildCliArgs(providerId, model);
+  // cmd.exe boş argümanları düşürür; `--tools ""` ve `-p ""` ancak tırnaklı geçerse kalır.
+  const finalArgs = useTestScript ? [settings._testCliScript, ...cliArgs] : shell ? cliArgs.map((a) => a || '""') : cliArgs;
   const prompt = buildCliPrompt(messages, tools);
 
   if (signal?.aborted) throw new Error(ABORT_MSG);
 
+  const cwd = createCliSandbox(providerId);
+  const removeCwd = () => fs.rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }, () => {});
   return new Promise((resolve, reject) => {
     let proc;
     let settled = false;
@@ -283,13 +310,17 @@ export async function runCliCompletion({
 
     try {
       proc = spawn(cmd, finalArgs, {
+        cwd,
         windowsHide: true,
         shell,
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (e) {
+      removeCwd();
       return reject(e);
     }
+    proc.once("close", removeCwd);
+    proc.once("error", removeCwd);
 
     if (signal) signal.addEventListener("abort", onAbort, { once: true });
 

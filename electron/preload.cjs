@@ -115,6 +115,7 @@ contextBridge.exposeInMainWorld("reaStudio", {
       "rea:status",
       "log:line",
       "target:progress",
+      "target:coverage",
       "agent:event",
       "code:updated",
       "session:updated",

@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4?style=flat-square" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron 35" />
   <img src="https://img.shields.io/badge/Node.js-20%2B-339933?style=flat-square" alt="Node 20+" />
-  <img src="https://img.shields.io/badge/tests-193%20passing-3fb950?style=flat-square" alt="193 passing tests" />
+  <img src="https://img.shields.io/badge/tests-202%20passing-3fb950?style=flat-square" alt="202 passing tests" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -141,10 +141,11 @@ Six backend categories, configured from Settings.
 git clone https://github.com/ahmetselmancloud/rea-studio.git
 cd rea-studio
 npm install
+npm run build:core   # needs Rust; builds native/rea-core
 npm start
 ```
 
-Run the test suite (173 automated tests) and build a package:
+Run the test suite (202 automated tests) and build a package:
 
 ```bash
 npm test
@@ -157,7 +158,7 @@ npm run package
 - **Runtime:** Node.js 20+ (ESM, `node:sqlite`)
 - **Agent tooling:** `rea-agents` MCP (207 tools)
 - **Storage:** SQLite + FTS5
-- **Quality:** 173 automated tests (`npm test`)
+- **Quality:** 202 automated tests (`npm test`)
 
 ## Security & Privacy
 

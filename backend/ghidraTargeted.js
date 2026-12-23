@@ -452,6 +452,26 @@ export async function decompileTargetedWithGhidra({
 
   const store = indexStore || createJsonCacheAdapter(decompCachePath);
   const keyOf = (rva) => `ghidra:v${DECOMP_CACHE_VERSION}:${fingerprint}:${rva}`;
+  // `rva` yerine "module" içe aktarma hatasını modül düzeyinde kaydeder.
+  const recordFailure = (rva, errorCode, meta = {}) =>
+    store.recordDecompileFailure({
+      cacheKey: keyOf(rva),
+      moduleFingerprint: fingerprint,
+      rva,
+      analyzer: "ghidra",
+      errorCode,
+      meta,
+    });
+  const saveSuccess = (item) =>
+    store.putDecompileSuccess({
+      cacheKey: keyOf(item.rva),
+      moduleFingerprint: fingerprint,
+      rva: item.rva,
+      analyzer: "ghidra",
+      analyzerVersion: `v${DECOMP_CACHE_VERSION}`,
+      code: item.rawC,
+      meta: { imageBaseHex: item.imageBaseHex, body: item.body },
+    });
   const outMap = new Map();
   const pending = [];
 
@@ -606,18 +626,22 @@ export async function decompileTargetedWithGhidra({
 
     if (res.aborted) throw new Error("İşlem kullanıcı tarafından durduruldu.");
     if (res.timedOut) {
-      for (const rva of stillMissing) {
-        store.recordDecompileFailure({
-          cacheKey: keyOf(rva),
-          moduleFingerprint: fingerprint,
-          rva,
-          analyzer: "ghidra",
-          errorCode: "timeout",
-        });
-      }
-      throw new Error(`Ghidra hedef decompile zaman aşımına uğradı (${Math.round(timeoutMs / 1000)} sn).`);
+      const secs = Math.round(timeoutMs / 1000);
+      const partial = parseHeadlessOutput(res.stdout);
+      for (const item of partial.values()) if (item.status === "ok" && item.rawC) saveSuccess(item);
+      // Fonksiyonlar sırayla işlenir: takılan, sonucu olmayan ilk fonksiyondur. İçe aktarma
+      // bitmeden süre dolduysa suç modülündür; sağlam fonksiyonlar karantinaya girmemeli.
+      const stuck = hasExisting || partial.size > 0 ? stillMissing.find((rva) => !partial.has(rva)) : null;
+      if (stuck) recordFailure(stuck, "timeout");
+      else recordFailure("module", "import_timeout");
+      throw new Error(
+        stuck
+          ? `Ghidra hedef decompile zaman aşımına uğradı (${stuck}, ${secs} sn).`
+          : `Ghidra modülü içe aktarırken zaman aşımına uğradı (${secs} sn).`,
+      );
     }
     if (res.oomSuspected) {
+      if (!hasExisting) recordFailure("module", "import_oom");
       throw new Error(`Ghidra bellek tavanını aştı (${heapGb + 2} GB Job Object limiti).`);
     }
 
@@ -637,15 +661,7 @@ export async function decompileTargetedWithGhidra({
     for (const rva of stillMissing) {
       const item = parsed.get(rva);
       if (item?.status === "ok" && item.rawC) {
-        store.putDecompileSuccess({
-          cacheKey: keyOf(rva),
-          moduleFingerprint: fingerprint,
-          rva,
-          analyzer: "ghidra",
-          analyzerVersion: `v${DECOMP_CACHE_VERSION}`,
-          code: item.rawC,
-          meta: { imageBaseHex: item.imageBaseHex, body: item.body },
-        });
+        saveSuccess(item);
         const enriched = enrichGhidraC(item.rawC, item.imageBaseHex, il2cppIndex);
         outMap.set(rva, { rva, cached: false, body: item.body || "", ...enriched });
       } else if (item?.status === "deferred") {
@@ -668,14 +684,7 @@ export async function decompileTargetedWithGhidra({
       } else {
         const errorCode = item?.errorCode || "no_output";
         const errorMessage = item?.errorMessage || "Ghidra çıktısı üretilemedi";
-        const fail = store.recordDecompileFailure({
-          cacheKey: keyOf(rva),
-          moduleFingerprint: fingerprint,
-          rva,
-          analyzer: "ghidra",
-          errorCode,
-          meta: { errorMessage },
-        });
+        const fail = recordFailure(rva, errorCode, { errorMessage });
         outMap.set(rva, {
           rva,
           cached: false,

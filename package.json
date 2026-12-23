@@ -8,6 +8,7 @@
   "type": "module",
   "scripts": {
     "start": "electron .",
+    "build:core": "cargo build --release --manifest-path native/rea-core/Cargo.toml",
     "test": "node scripts/studio-tests.mjs",
     "icon": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icon.ps1 && node scripts/build-ico.mjs",
     "package": "node scripts/package-app.mjs",

@@ -8,6 +8,11 @@ const OUT_DIR = path.join(ROOT, "release");
 const APP_NAME = "REA Studio";
 const APP_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
 
+const CORE_EXE = path.join(ROOT, "native", "rea-core", "target", "release", "rea-core.exe");
+if (!fs.existsSync(CORE_EXE)) {
+  throw new Error(`rea-core.exe yok: ${CORE_EXE}\nÖnce "npm run build:core" çalıştırın.`);
+}
+
 console.log("[1/2] Electron uygulaması paketleniyor...");
 const [appDir] = await packager({
   dir: ROOT,
@@ -32,6 +37,7 @@ const [appDir] = await packager({
     /^\/release($|\/)/,
     /^\/workspace($|\/)/,
     /^\/docs($|\/)/,
+    /^\/native($|\/)/,
     /^\/scripts($|\/)/,
     /^\/build($|\/)/,
     /^\/\.git($|\/)/,
@@ -45,6 +51,10 @@ const exePath = path.join(appDir, `${APP_NAME}.exe`);
 if (!fs.existsSync(exePath)) {
   throw new Error(`Paket çıktısında exe bulunamadı: ${exePath}`);
 }
+
+const binDir = path.join(appDir, "resources", "bin");
+fs.mkdirSync(binDir, { recursive: true });
+fs.copyFileSync(CORE_EXE, path.join(binDir, "rea-core.exe"));
 
 // Kullanıcı verileri (sohbetler, projeler, kanıtlar) %APPDATA%\REA Studio
 // altında tutulur; yeniden paketleme bu verilere dokunmaz.

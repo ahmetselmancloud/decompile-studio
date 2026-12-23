@@ -9,6 +9,10 @@ const LIMITS = [
   "packed_low_coverage",
   "strings_scan_capped",
   "l2_edges_capped",
+  "l2_code_scan_capped",
+  "l2_strings_capped",
+  "l2_arch_unsupported",
+  "l2_failed",
   "l2_not_indexed",
   "discovery_capped",
   "quarantined",
@@ -83,18 +87,23 @@ export function checkQuoteGate({ text = "", corpus = [] } = {}) {
   );
 }
 
-function hasToken(block, token) {
-  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![\\w$])${escaped}(?![\\w$])`, /^0x/i.test(token) ? "i" : "").test(block);
+const tokenPattern = (token) => `(?<![\\w$])${token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w$])`;
+
+/** Aynı satırda açık yönlü çağrı: `a -> b`, `a calls b` veya tek satırlık `a(...) { … b(…) }`. */
+function hasCallLine(lines, a, b) {
+  const [from, to] = [tokenPattern(a), tokenPattern(b)];
+  const re = new RegExp(
+    `${from}[\`'"()\\s]*(?:\\s->\\s|→|\\s(?:calls|çağırır)\\s)[\`'"\\s]*${to}|${from}\\s*\\([^)]*\\)\\s*\\{[^}]*${to}\\s*\\(`,
+    /^0x/i.test(a) || /^0x/i.test(b) ? "iu" : "u",
+  );
+  return lines.some((line) => re.test(line));
 }
 
 const looksSymbol = (tick, id) => Boolean(tick) || /^0x|[_\d]|::|[a-z][A-Z]/.test(id);
 
 export function checkEdgeGate({ text = "", corpus = [], indexStore = null, moduleId = null } = {}) {
-  const blocks = toDocs(corpus).flatMap((doc) => {
-    const fenced = [...doc.matchAll(FENCE_RE)].map((m) => m[1]);
-    return fenced.length ? fenced : [doc];
-  });
+  // Araç çıktıları JSON olduğundan kaçışlı satır sonları da satır ayırır.
+  const lines = toDocs(corpus).flatMap((doc) => doc.split(/\r?\n|\\n/));
   const edges = new Map();
   for (const [, tickA, rawA, op, tickB, rawB] of stripFences(String(text)).matchAll(EDGE_RE)) {
     const [a, b] = [rawA, rawB].map((s) => s.replace(/[.:]+$/, ""));
@@ -106,10 +115,53 @@ export function checkEdgeGate({ text = "", corpus = [], indexStore = null, modul
     .filter(
       ([, [a, b]]) =>
         !askStore(indexStore, "hasEdgeBetween", moduleId, a, b) &&
-        !blocks.some((block) => hasToken(block, a) && hasToken(block, b)),
+        !hasCallLine(lines, a, b),
     )
     .map(([key]) => key);
   return gate(edges.size, unverified);
+}
+
+const CONCEPTS = [
+  [/zaman ?aşımı|süre aşımı|timeout/iu, /time_?out/i, true],
+  [/yeniden dene|tekrar dene|deneme|retr(?:y|ies)|attempt/iu, /retr(?:y|ies)|attempt/i, false],
+  [/gecikme|bekleme|aralı[kğ]|delay|interval/iu, /delay|wait|sleep|interval/i, true],
+  [/\bport/iu, /port(?![a-z])/i, false],
+  [/boyut|uzunlu[kğ]|\bsize\b|length/iu, /size|len(?:gth)?(?![a-z])/i, false],
+  [/seviye|level/iu, /level|lvl/i, false],
+  [/fiyat|ücret|price|cost/iu, /price|cost|fee/i, false],
+];
+const ASSIGN_RE =
+  /(?:#define\s+([A-Za-z_]\w*)\s+|([A-Za-z_$][\w$]*)[\\"'`]*\s*(?:=(?!=)|:)\s*[\\"']*)(-?\d+(?:\.\d+)?)(?![\w.])/g;
+
+/**
+ * Sayı kaynakta geçse bile başka bir değişkene ait olabilir. Cümledeki ad veya kavram kaynakta
+ * atanmışsa değer o atamalardan biriyle eşleşmelidir.
+ */
+function contradictsAssignment(text, claim, assignments) {
+  const numberRe = /\d+(?:[.,]\d+)*/g;
+  const spots = [...text.matchAll(numberRe)];
+  return spots.some((m, i) => {
+    if (m[0] !== claim.raw) return false;
+    const prev = spots[i - 1];
+    const start = Math.max(prev ? prev.index + prev[0].length : 0, m.index - 60);
+    const before = text.slice(start, m.index).split(/[.!?;\n]/).at(-1);
+    const after = text.slice(m.index + m[0].length, m.index + m[0].length + 30).split(/[.,!?;\n\d]/)[0];
+    for (const context of [before, after]) {
+      const words = new Set(context.toLowerCase().match(/[a-z_$][\w$]{2,}/g) || []);
+      let related = assignments.filter((a) => words.has(a.name.toLowerCase()));
+      let isTime = related.some((a) => CONCEPTS.some(([, name, time]) => time && name.test(a.name)));
+      if (!related.length) {
+        const concept = CONCEPTS.find(([phrase]) => phrase.test(context));
+        if (!concept) continue;
+        related = assignments.filter((a) => concept[1].test(a.name));
+        isTime = concept[2];
+      }
+      if (!related.length) continue;
+      const scales = isTime ? [1, 1000, 1 / 1000, 60, 60_000] : [1];
+      return !related.some((a) => scales.some((k) => Math.abs(a.value - claim.value * k) < 1e-9));
+    }
+    return false;
+  });
 }
 
 export function checkNumberGate({ text = "", corpus = [] } = {}) {
@@ -121,10 +173,17 @@ export function checkNumberGate({ text = "", corpus = [] } = {}) {
         : entry,
     );
   const audit = auditTextClaims(text, normalizedCorpus) ?? {};
-  const total = Number(audit.summary?.total ?? 0);
-  const verified = Number(audit.summary?.verified ?? 0);
-  const unverified = Number(audit.summary?.unverified ?? 0);
-  const claims = Array.isArray(audit.claims) ? audit.claims : [];
+  const assignments = toDocs(corpus).flatMap((doc) =>
+    [...doc.matchAll(ASSIGN_RE)].map((m) => ({ name: m[1] ?? m[2], value: Number(m[3]) })),
+  );
+  const claims = (audit.claims ?? []).map((claim) =>
+    claim.kind === "number" && claim.status === "verified" && contradictsAssignment(String(text), claim, assignments)
+      ? { ...claim, status: "unverified", match: null, reason: "başka değişkenin değeri" }
+      : claim,
+  );
+  const total = claims.length;
+  const verified = claims.filter((claim) => claim.status === "verified").length;
+  const unverified = total - verified;
   return { total, verified, unverified, claims, warnings: unverified, passed: unverified === 0 };
 }
 

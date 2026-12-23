@@ -7,9 +7,9 @@ const URLS = {
   adbZip: "https://dl.google.com/android/repository/platform-tools-latest-windows.zip",
   adbRelease: "https://developer.android.com/tools/releases/platform-tools",
   ghidraRelease: "https://github.com/NationalSecurityAgency/ghidra/releases/latest",
-  jadxRelease: "https://github.com/skylot/jadx/releases/latest",
-  javaPage: "https://adoptium.net/temurin/releases/?version=21&os=windows&arch=x64",
-  tesseractWiki: "https://github.com/UB-Mannheim/tesseract/wiki"
+  jadxRelease: "https://github.com/1013503897/jadx-headless-mcp/releases/latest",
+  javaPage: "https://adoptium.net/temurin/releases/?version=25&os=windows&arch=x64",
+  tesseractRelease: "https://github.com/UB-Mannheim/tesseract/releases/latest"
 };
 
 const HOME = process.env.USERPROFILE || os.homedir();
@@ -160,9 +160,9 @@ export async function detectExternalTools(currentSettings = {}) {
   const defs = [
     { id: "adb", name: "ADB (Android Platform Tools)", settingKey: "adbPath", detect: detectAdb, downloadUrl: URLS.adbZip, releaseUrl: URLS.adbRelease },
     { id: "ghidra", name: "Ghidra", settingKey: "ghidraInstallDir", detect: detectGhidra, downloadUrl: URLS.ghidraRelease, releaseUrl: URLS.ghidraRelease },
-    { id: "java", name: "JDK 21+ (Java)", settingKey: "javaHome", detect: detectJava, downloadUrl: URLS.javaPage, releaseUrl: URLS.javaPage },
+    { id: "java", name: "JDK 25 LTS (Java)", settingKey: "javaHome", detect: detectJava, downloadUrl: URLS.javaPage, releaseUrl: URLS.javaPage },
     { id: "jadx", name: "JADX MCP / JADX", settingKey: "jadxMcpJar", detect: detectJadx, downloadUrl: URLS.jadxRelease, releaseUrl: URLS.jadxRelease },
-    { id: "tesseract", name: "Tesseract OCR", settingKey: "tesseractPath", detect: detectTesseract, downloadUrl: URLS.tesseractWiki, releaseUrl: URLS.tesseractWiki }
+    { id: "tesseract", name: "Tesseract OCR", settingKey: "tesseractPath", detect: detectTesseract, downloadUrl: URLS.tesseractRelease, releaseUrl: URLS.tesseractRelease }
   ];
   const tools = defs.map(({ detect, ...meta }) => {
     let r = { path: "", installedVersion: "" };
@@ -189,13 +189,14 @@ const fetchers = {
     return { version: (String(j.tag_name || "").match(/(\d+\.\d+(?:\.\d+)?)/) || [])[1] || "", url: zipAsset(j) };
   },
   async jadx() {
-    const j = await fetchJson("https://api.github.com/repos/skylot/jadx/releases/latest");
-    const assets = j?.assets || [];
-    const pick = assets.find((a) => /^jadx-\d.*\.zip$/i.test(a?.name || "")) || assets.find((a) => /\.zip$/i.test(a?.name || ""));
+    // REA, JADX'in kendisini değil bu MCP JAR'ını kullanır; sürüm numaraları farklıdır.
+    const j = await fetchJson("https://api.github.com/repos/1013503897/jadx-headless-mcp/releases/latest");
+    const pick = (j?.assets || []).find((a) => /^jadx-headless-mcp.*\.jar$/i.test(a?.name || ""));
     return { version: (String(j.tag_name || "").match(/(\d+\.\d+(?:\.\d+)?)/) || [])[1] || "", url: pick?.browser_download_url || "" };
   },
   async java() {
-    const j = await fetchJson("https://api.adoptium.net/v3/assets/latest/21/hotspot?os=windows&architecture=x64&image_type=jdk");
+    // Ghidra 12.2: application.java.min=25
+    const j = await fetchJson("https://api.adoptium.net/v3/assets/latest/25/hotspot?os=windows&architecture=x64&image_type=jdk");
     const a = Array.isArray(j) ? j[0] : null;
     const semver = String(a?.version?.semver || "");
     const version = (semver.match(/(\d+\.\d+\.\d+)/) || [])[1] || "";
@@ -204,8 +205,9 @@ const fetchers = {
     return { version, url };
   },
   async tesseract() {
-    const j = await fetchJson("https://api.github.com/repos/tesseract-ocr/tesseract/releases/latest");
-    return { version: (String(j.tag_name || "").match(/(\d+\.\d+(?:\.\d+)?)/) || [])[1] || "", url: URLS.tesseractWiki };
+    const j = await fetchJson("https://api.github.com/repos/UB-Mannheim/tesseract/releases/latest");
+    const setup = (j?.assets || []).find((a) => /^tesseract-ocr-w64-setup.*\.exe$/i.test(a?.name || ""));
+    return { version: (String(j.tag_name || "").match(/(\d+\.\d+(?:\.\d+)?)/) || [])[1] || "", url: setup?.browser_download_url || URLS.tesseractRelease };
   },
   async adb() {
     return { version: "", url: URLS.adbZip };

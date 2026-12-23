@@ -204,6 +204,47 @@ export class BinaryIndexStore {
         this.#db.exec("PRAGMA user_version = 1");
       });
     }
+    if (version < 2) {
+      // Eski satırlarda fragment, IAT adresi ve gerçek L2 oranı yok; indeks dosyadan yeniden kurulur.
+      this.#tx(() => {
+        this.#db.exec(`
+          ALTER TABLE modules ADD COLUMN l2_code_ratio REAL DEFAULT 0;
+          ALTER TABLE modules ADD COLUMN l2_string_ratio REAL DEFAULT 0;
+          ALTER TABLE functions ADD COLUMN body_hash TEXT;
+          ALTER TABLE links ADD COLUMN iat_rva INTEGER DEFAULT 0;
+          CREATE TABLE fragments (
+            module_id INTEGER NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
+            begin_rva INTEGER NOT NULL,
+            end_rva INTEGER NOT NULL,
+            parent_rva INTEGER NOT NULL,
+            PRIMARY KEY (module_id, begin_rva)
+          ) WITHOUT ROWID;
+          CREATE TABLE scan_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            module_id INTEGER NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
+            stage TEXT NOT NULL,
+            chunk INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL,
+            capped_flags TEXT NOT NULL DEFAULT ''
+          );
+          -- edges'in hedefe göre sıralı kopyası. Aynı işi gören indeks milyonlarca kenarda rastgele
+          -- sayfalara yazıp L2'yi yaklaşık 100 saniye uzatıyordu.
+          CREATE TABLE edges_in (
+            module_id INTEGER NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
+            dst_rva INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            src_rva INTEGER NOT NULL,
+            site_rva INTEGER NOT NULL DEFAULT 0,
+            confidence REAL NOT NULL DEFAULT 1.0,
+            PRIMARY KEY (module_id, dst_rva, kind, src_rva, site_rva)
+          ) WITHOUT ROWID;
+          DROP INDEX IF EXISTS idx_edge_dst;
+          CREATE INDEX idx_scan_runs_mod ON scan_runs (module_id, stage, chunk);
+          UPDATE modules SET stage_l1 = 0, stage_l2 = 0;
+          PRAGMA user_version = 2;
+        `);
+      });
+    }
     const exists = this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
     this.#hasFunctionsFts = Boolean(exists.get("functions_fts"));
     this.#hasStringsFts = Boolean(exists.get("strings_fts"));
@@ -293,6 +334,7 @@ export class BinaryIndexStore {
            packed_likely=excluded.packed_likely, stage_l0=excluded.stage_l0,
            pdata_coverage=excluded.pdata_coverage, limitations_json=excluded.limitations_json,
            updated_at=excluded.updated_at, stage_l1=0, stage_l2=0,
+           l2_code_ratio=0, l2_string_ratio=0,
            function_count=0, named_count=0, external_count=0`,
       ).run(
         text(meta.path),
@@ -381,7 +423,7 @@ export class BinaryIndexStore {
   replaceLinksBatch(moduleId, links, { batchSize = 50_000 } = {}) {
     this.#tx(() => this.#stmt("DELETE FROM links WHERE module_id = ?").run(moduleId));
     const ins = this.#stmt(
-      "INSERT INTO links (module_id, direction, target_module, symbol_name, ordinal, rva, kind, confidence) VALUES (?,?,?,?,?,?,?,?)",
+      "INSERT INTO links (module_id, direction, target_module, symbol_name, ordinal, rva, iat_rva, kind, confidence) VALUES (?,?,?,?,?,?,?,?,?)",
     );
     this.#batch(links, batchSize, (l) => {
       ins.run(
@@ -391,6 +433,7 @@ export class BinaryIndexStore {
         text(l.symbolName || l.name),
         l.ordinal != null ? num(l.ordinal) : null,
         num(l.rva),
+        num(l.iatRva),
         text(l.kind || "import"),
         num(l.confidence, 1.0),
       );
@@ -427,7 +470,10 @@ export class BinaryIndexStore {
   }
 
   replaceEdgesBatch(moduleId, edges, { batchSize = 50_000 } = {}) {
-    this.#tx(() => this.#stmt("DELETE FROM edges WHERE module_id = ?").run(moduleId));
+    this.#tx(() => {
+      this.#stmt("DELETE FROM edges WHERE module_id = ?").run(moduleId);
+      this.#stmt("DELETE FROM edges_in WHERE module_id = ?").run(moduleId);
+    });
     const ins = this.#stmt(
       "INSERT INTO edges (module_id, src_rva, dst_rva, kind, confidence, site_rva) VALUES (?,?,?,?,?,?)",
     );
@@ -441,6 +487,12 @@ export class BinaryIndexStore {
         num(e.siteRva),
       );
     });
+    this.#tx(() =>
+      this.#stmt(
+        `INSERT OR IGNORE INTO edges_in (module_id, dst_rva, kind, src_rva, site_rva, confidence)
+         SELECT module_id, dst_rva, kind, src_rva, site_rva, confidence FROM edges WHERE module_id = ?`,
+      ).run(moduleId),
+    );
   }
 
   queryExplorerItems({ moduleId, query = "", offset = 0, limit = 150, filter = "all" } = {}) {
@@ -612,7 +664,29 @@ export class BinaryIndexStore {
     const pctVal = m.pdataCoverage > 0 ? Math.round(m.pdataCoverage * (m.pdataCoverage <= 1 ? 100 : 1)) : 0;
     const pctPart = pctVal > 0 ? ` · %${pctVal} .pdata` : "";
     const packPart = m.packedLikely ? " (paketli)" : "";
-    const stageLabel = m.stageL2 === 1 ? "L2 hazır" : m.stageL1 === 1 ? "L1 hazır" : "L0 katalog";
+    const stages = this.#stmt(
+      "SELECT stage, status, progress, detail FROM stage_progress WHERE module_id = ? ORDER BY stage",
+    ).all(moduleId);
+    const l2 = stages.find((s) => s.stage === "L2");
+    const has = (code) => m.limitations.some((l) => l.code === code);
+    const l2Stats = {
+      codeRatio: m.l2CodeRatio ?? 0,
+      stringRatio: m.l2StringRatio ?? 0,
+      codeCapped: has("l2_code_scan_capped"),
+      stringsCapped: has("l2_strings_capped"),
+      graphPartial: m.stageL2 !== 1 || (m.l2CodeRatio ?? 0) < 1,
+    };
+    const pct = (ratio, capped) => `%${Math.floor(ratio * 100)}${capped ? " (sınırda)" : ""}`;
+    const stageLabel =
+      m.stageL2 === 1
+        ? `Kod ${pct(l2Stats.codeRatio, l2Stats.codeCapped)} · String ${pct(l2Stats.stringRatio, l2Stats.stringsCapped)} · Graf ${l2Stats.graphPartial ? "kısmi" : "tam"}`
+        : m.stageL1 !== 1
+          ? "L0 katalog"
+          : l2?.status === "running"
+            ? "L1 hazır · L2 sürüyor"
+            : l2?.status === "failed"
+              ? "L1 hazır · L2 başarısız"
+              : "L1 hazır";
     return {
       moduleId,
       displayName: m.displayName,
@@ -629,9 +703,8 @@ export class BinaryIndexStore {
       pdataCoverage: m.pdataCoverage,
       packedLikely: Boolean(m.packedLikely),
       limitations: m.limitations,
-      stages: this.#stmt("SELECT stage, status, progress, detail FROM stage_progress WHERE module_id = ? ORDER BY stage").all(
-        moduleId,
-      ),
+      stages,
+      l2Stats,
       summaryText: `${stageLabel}${packPart} · ${num(m.functionCount).toLocaleString("tr-TR")} fn${pctPart}`,
     };
   }
@@ -726,28 +799,75 @@ export class BinaryIndexStore {
     );
   }
 
+  /** "0x…", "sub_…", fonksiyon adı veya "dll::api" → RVA (içe aktarmalarda IAT yuvası). Sanal adresler RVA'ya çevrilir. */
+  resolveRva(moduleId, token) {
+    const s = String(token ?? "").trim().replace(/^EXTERNAL:([^!]+)!/i, "$1::");
+    const hexM = /^(?:0x|sub_)([0-9a-f]{3,16})$/i.exec(s);
+    if (hexM) {
+      const value = Number.parseInt(hexM[1], 16);
+      const base = Number(this.getModuleById(moduleId)?.imageBase) || 0;
+      const isVa = base > 0 && value >= base && (value > 0xffffffff || !this.hasFunctionRva(moduleId, value));
+      return isVa ? value - base : value;
+    }
+    const row = this.#stmt(
+      "SELECT rva FROM functions WHERE module_id = ? AND LOWER(name) = LOWER(?) AND is_external = 0 LIMIT 1",
+    ).get(moduleId, s);
+    if (row) return row.rva;
+    // İçe aktarılan API adı: çağrı kenarları IAT yuvasını hedefler.
+    const [symbol, dll = null] = s.split("::").reverse();
+    return (
+      this.#stmt(
+        `SELECT iat_rva FROM links WHERE module_id = ?1 AND direction = 'import' AND iat_rva > 0
+           AND symbol_name = ?2 COLLATE NOCASE AND (?3 IS NULL OR target_module = ?3 COLLATE NOCASE) LIMIT 1`,
+      ).get(moduleId, symbol, dll)?.iat_rva ?? null
+    );
+  }
+
+  /** Yalnızca a → b yönündeki çağrı kenarı; ters yön ve kardeş fonksiyon kanıt sayılmaz. */
   hasEdgeBetween(moduleId, a, b) {
     if (moduleId == null || !a || !b) return false;
-    const resolveRva = (tok) => {
-      const s = String(tok).trim();
-      const hexM = /^(?:0x|sub_)([0-9a-f]{3,16})$/i.exec(s);
-      if (hexM) return Number.parseInt(hexM[1], 16);
-      const row = this.#stmt("SELECT rva FROM functions WHERE module_id = ? AND LOWER(name) = LOWER(?) LIMIT 1").get(
-        moduleId,
-        s,
-      );
-      return row ? row.rva : null;
-    };
+    const resolveRva = (token) => this.resolveRva(moduleId, token);
     const rvaA = resolveRva(a);
     const rvaB = resolveRva(b);
     if (rvaA == null || rvaB == null) return false;
     return Boolean(
-      this.#stmt("SELECT 1 AS ok FROM edges WHERE module_id = ? AND src_rva = ? AND dst_rva = ? LIMIT 1").get(
-        moduleId,
-        rvaA,
-        rvaB,
-      ),
+      this.#stmt(
+        `SELECT 1 AS ok FROM edges WHERE module_id = ? AND src_rva = ? AND dst_rva = ?
+           AND kind NOT IN ('indirect_unknown', 'string_xref') LIMIT 1`,
+      ).get(moduleId, rvaA, rvaB),
     );
+  }
+
+  /** Adresi içeren fonksiyonun RVA'sı; soğuk parçalar (fragments) ana fonksiyona bağlanır. */
+  findContainingFunctionRva(moduleId, rva) {
+    const fragment = this.#stmt(
+      "SELECT end_rva, parent_rva AS owner FROM fragments WHERE module_id = ? AND begin_rva <= ? ORDER BY begin_rva DESC LIMIT 1",
+    ).get(moduleId, rva);
+    if (fragment && rva < fragment.end_rva) return fragment.owner;
+    const fn = this.#stmt(
+      "SELECT end_rva, rva AS owner FROM functions WHERE module_id = ? AND rva <= ? AND is_external = 0 ORDER BY rva DESC LIMIT 1",
+    ).get(moduleId, rva);
+    return fn && (rva < fn.end_rva || rva === fn.owner) ? fn.owner : null;
+  }
+
+  /** Bir adrese gelen (to) veya fonksiyondan çıkan (from) kenarlar, adlarıyla. */
+  listEdges(moduleId, rva, { direction = "to", limit = 200 } = {}) {
+    const [table, key, other, order] =
+      direction === "from" ? ["edges", "src_rva", "dst_rva", "e.id"] : ["edges_in", "dst_rva", "src_rva", "e.kind, e.src_rva"];
+    return this.#stmt(
+      `SELECT e.src_rva AS srcRva, e.dst_rva AS dstRva, e.kind, e.confidence, e.site_rva AS siteRva,
+              COALESCE(
+                (SELECT name FROM functions f WHERE f.module_id = e.module_id AND f.rva = e.${other} AND f.is_external = 0 LIMIT 1),
+                (SELECT target_module || '::' || symbol_name FROM links l
+                  WHERE l.module_id = e.module_id AND l.iat_rva = e.${other} AND l.iat_rva > 0 LIMIT 1)
+              ) AS name
+         FROM ${table} e WHERE e.module_id = ? AND e.${key} = ? ORDER BY ${order} LIMIT ?`,
+    ).all(moduleId, rva, Math.min(1000, Math.max(1, num(limit, 200))));
+  }
+
+  countRows(moduleId, table) {
+    if (!["edges", "fragments", "scan_runs"].includes(table)) throw new Error(`geçersiz tablo: ${table}`);
+    return this.#stmt(`SELECT COUNT(*) AS n FROM ${table} WHERE module_id = ?`).get(moduleId).n;
   }
 
   searchLinks(moduleId, query = "", limit = 100) {
@@ -777,7 +897,7 @@ export class BinaryIndexStore {
         `SELECT e.src_rva AS srcRva, e.dst_rva AS strRva,
                 COALESCE(f.name, '') AS fnName,
                 (SELECT COUNT(*) FROM edges e2 WHERE e2.module_id = e.module_id AND e2.src_rva = e.src_rva AND e2.kind = 'string_xref') AS fnStringRefCount
-           FROM edges e
+           FROM edges_in e
            LEFT JOIN functions f ON f.module_id = e.module_id AND f.rva = e.src_rva
           WHERE e.module_id = ? AND e.kind = 'string_xref' AND e.dst_rva IN (${placeholders})
           LIMIT ?`,
@@ -793,13 +913,13 @@ export class BinaryIndexStore {
     let frontier = seeds;
     const results = [];
     const outStmt = this.#stmt(
-      "SELECT dst_rva AS neighbor, kind FROM edges WHERE module_id = ? AND src_rva = ? AND kind = 'call_direct' LIMIT 40",
+      "SELECT dst_rva AS neighbor, kind FROM edges WHERE module_id = ? AND src_rva = ? AND kind IN ('call_direct','tail_call') LIMIT 40",
     );
     const inStmt = this.#stmt(
-      "SELECT src_rva AS neighbor, kind FROM edges WHERE module_id = ? AND dst_rva = ? AND kind = 'call_direct' LIMIT 40",
+      "SELECT src_rva AS neighbor, kind FROM edges_in WHERE module_id = ? AND dst_rva = ? AND kind IN ('call_direct','tail_call') LIMIT 40",
     );
     const inDegStmt = this.#stmt(
-      "SELECT COUNT(*) AS n FROM edges WHERE module_id = ? AND dst_rva = ? AND kind = 'call_direct'",
+      "SELECT COUNT(*) AS n FROM edges_in WHERE module_id = ? AND dst_rva = ? AND kind IN ('call_direct','tail_call')",
     );
     const fnNameStmt = this.#stmt("SELECT name FROM functions WHERE module_id = ? AND rva = ? LIMIT 1");
 

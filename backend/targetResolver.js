@@ -6,9 +6,9 @@ import { PULLS_DIR, WORKSPACE_DIR } from "../config/defaults.js";
 import { listAsarEntries, listDirectorySourceFiles } from "./codeExtractor.js";
 import { Il2CppIndex } from "./il2cppParser.js";
 import { BinaryIndexStore } from "./binaryIndexStore.js";
-import { inspectPeBinary } from "./peInspector.js";
+import { hasClrHeader, inspectPeBinary } from "./peInspector.js";
 import { discoverSuiteBinaries, indexNativeSuite } from "./suiteIndexer.js";
-import { scanModuleL2 } from "./backgroundScanner.js";
+import { canIndexWithCore, indexModuleL2, inspectPe, isReaCoreAvailable } from "./reaCoreBridge.js";
 import { discoverAsarNativeAddons } from "./jsBundleIndexer.js";
 import { extractGoPclntab, extractRustMetadata } from "./nativeSymbols.js";
 import { inspectFlutterAot, inspectHermesBytecode, mergeMultiDex } from "./dexFastPass.js";
@@ -350,51 +350,92 @@ function extractReadableStringsFromBuffer(buf, minLen = 5, maxStrings = 6000) {
 }
 
 export class TargetSession {
-  constructor(reaClient, onProgress = () => {}, { binaryIndexStore = null } = {}) {
+  constructor(reaClient, onProgress = () => {}, { binaryIndexStore = null, onCoverage = () => {} } = {}) {
     this.rea = reaClient;
     this.onProgress = onProgress;
     this.binaryIndexStore = binaryIndexStore;
     this.activeTarget = null;
+    this.onCoverage = onCoverage;
     this.l2AbortController = null;
-    this.userQueryActive = false;
+    this.l2Done = null;
   }
 
-  setUserQueryActive(active) {
-    this.userQueryActive = Boolean(active);
-  }
-
-  startBackgroundL2Scan(target, opts = {}) {
-    if (this.l2AbortController) {
-      try {
-        this.l2AbortController.abort();
-      } catch {
-        // ignore
-      }
-      this.l2AbortController = null;
-    }
-    if (!target?.indexModuleId || !target?.peInfo?.ok || !this.binaryIndexStore) return null;
-    const mod = this.binaryIndexStore.getModuleById(target.indexModuleId);
-    if (mod?.stageL2 === 1) return null;
-
-    const ac = new AbortController();
-    this.l2AbortController = ac;
-    return scanModuleL2({
-      filePath: target.path,
-      peInfo: target.peInfo,
-      moduleId: target.indexModuleId,
-      indexStore: this.binaryIndexStore,
-      signal: ac.signal,
-      shouldPause: () => this.userQueryActive,
-      ...opts,
+  /** L1+L2'yi ayrı süreçte başlatır. `l1` L1 yazıldığında, `done` iş bittiğinde çözülür; ikisi de reddetmez. */
+  _startIndexer({ moduleId, filePath }) {
+    this.l2AbortController ??= new AbortController();
+    let settleL1;
+    const l1 = new Promise((resolve) => (settleL1 = resolve));
+    const done = indexModuleL2({
+      filePath,
+      dbPath: this.binaryIndexStore.dbPath,
+      moduleId,
+      signal: this.l2AbortController.signal,
+      onEvent: (event) => {
+        if (event.event === "stage" && event.stage === "L1" && event.status === "done") settleL1(true);
+      },
     })
+      .catch((err) => ({ ok: false, reason: err?.message || String(err) }))
       .then((res) => {
-        if (!res.cancelled && this.activeTarget === target) {
-          target.coverage = this.binaryIndexStore.getModuleCoverage(target.indexModuleId);
-          target.l2Stats = res;
-        }
+        settleL1(false);
         return res;
-      })
-      .catch(() => null);
+      });
+    this.l2Done = done;
+    return { l1, done };
+  }
+
+  _refreshCoverage(target) {
+    const coverage = this.binaryIndexStore.getModuleCoverage(target.indexModuleId);
+    if (!coverage) return;
+    target.coverage = coverage;
+    target.l2Stats = coverage.l2Stats;
+    const kept = (target.limitations || []).filter((l) => !String(l.code).startsWith("l2_"));
+    const known = new Set(kept.map((l) => l.code));
+    target.limitations = [...kept, ...coverage.limitations.filter((l) => !known.has(l.code))];
+    this.onCoverage(target);
+  }
+
+  /** Eksik L2 indekslerini arka planda sırayla tamamlar; suite'te tüm modüller işlenir. */
+  startBackgroundL2Scan(target, runningJob = null) {
+    if (!target?.indexModuleId || !this.binaryIndexStore) return null;
+    if (!canIndexWithCore(this.binaryIndexStore)) {
+      target.limitations = [
+        ...(target.limitations || []),
+        { code: "l2_not_indexed", severity: "warning", message: "Çağrı/referans indeksi yok: rea-core.exe bulunamadı." },
+      ];
+      return null;
+    }
+    this.l2AbortController ??= new AbortController();
+    const { signal } = this.l2AbortController;
+    const modules = target.suiteModules ?? [{ moduleId: target.indexModuleId, path: target.path }];
+    const run = async () => {
+      let result = null;
+      for (const mod of modules) {
+        if (signal.aborted) return { ok: false, cancelled: true };
+        if (!runningJob && this.binaryIndexStore.getModuleById(mod.moduleId)?.stageL2 === 1) continue;
+        const job = runningJob ?? this._startIndexer({ moduleId: mod.moduleId, filePath: mod.path });
+        runningJob = null;
+        result = await job.done;
+        if (signal.aborted) return { ok: false, cancelled: true };
+        if (!result.ok) {
+          target.limitations = [
+            ...(target.limitations || []).filter((l) => l.code !== "l2_failed"),
+            { code: "l2_failed", severity: "warning", message: `${path.basename(mod.path)} L2 indeksi kurulamadı: ${result.reason}` },
+          ];
+          this.binaryIndexStore.setStageProgress(mod.moduleId, "L2", "failed", 0, result.reason || "");
+        }
+        if (this.activeTarget === target && mod.moduleId === target.indexModuleId) this._refreshCoverage(target);
+      }
+      return result;
+    };
+    this.l2Done = run().catch((err) => ({ ok: false, reason: err?.message || String(err) }));
+    return this.l2Done;
+  }
+
+  async _stopIndexing() {
+    this.l2AbortController?.abort();
+    await this.l2Done;
+    this.l2AbortController = null;
+    this.l2Done = null;
   }
 
   _ensureIndexStore() {
@@ -446,14 +487,7 @@ export class TargetSession {
   }
 
   async closeCurrent(settings) {
-    if (this.l2AbortController) {
-      try {
-        this.l2AbortController.abort();
-      } catch {
-        // ignore
-      }
-      this.l2AbortController = null;
-    }
+    await this._stopIndexing();
     if (this.activeTarget?.kind === "native") {
       try {
         await this.rea.callTool(settings, "close_binary", {}, 15_000);
@@ -481,6 +515,10 @@ export class TargetSession {
     }
     if (detected.kind === "native-suite") {
       return await this.openNativeSuite(settings, detected);
+    }
+    // openManaged REA hatalarını uyarıya çevirir, bu yüzden yerel DLL'ler burada ayrılmalı.
+    if (detected.kind === "managed-or-native" && !hasClrHeader(detected.path)) {
+      return await this.openNative(settings, { ...detected, kind: "native" });
     }
     if (detected.kind === "managed" || detected.kind === "managed-or-native") {
       try {
@@ -1180,7 +1218,6 @@ export class TargetSession {
       warnings,
       membersEvidenceId,
       types,
-      warnings: [],
     };
     return this.activeTarget;
   }
@@ -1235,7 +1272,62 @@ export class TargetSession {
         },
       },
     };
+    this.startBackgroundL2Scan(this.activeTarget);
     return this.activeTarget;
+  }
+
+  /** rea-core yoksa L1'i ana süreçte yazar. */
+  _writeL1(store, moduleId, peInfo) {
+    const allFns = [
+      ...(peInfo.functions || []),
+      ...(peInfo.imports || []).map((im) => ({
+        rva: 0,
+        endRva: 0,
+        size: 0,
+        name: `${im.dll}::${im.name}`,
+        nameSource: "import",
+        isExternal: true,
+      })),
+      ...(peInfo.delayImports || []).map((im) => ({
+        rva: 0,
+        endRva: 0,
+        size: 0,
+        name: `${im.dll}::${im.name}`,
+        nameSource: "delay_import",
+        isExternal: true,
+      })),
+    ];
+    store.replaceFunctionsBatch(moduleId, allFns);
+    const links = [
+      ...(peInfo.imports || []).map((im) => ({
+        direction: "import",
+        targetModule: im.dll,
+        symbolName: im.name,
+        ordinal: im.ordinal,
+        iatRva: Number(im.iatRva ?? 0),
+        kind: "import",
+      })),
+      ...(peInfo.delayImports || []).map((im) => ({
+        direction: "import",
+        targetModule: im.dll,
+        symbolName: im.name,
+        ordinal: im.ordinal,
+        iatRva: Number(im.iatRva ?? 0),
+        kind: "delay_import",
+      })),
+      ...(peInfo.exports || []).map((ex) => ({
+        direction: "export",
+        targetModule: null,
+        symbolName: ex.name,
+        ordinal: ex.ordinal,
+        rva: ex.rvaNum || 0,
+        kind: ex.forwarder ? "forwarder" : "export",
+      })),
+    ];
+    store.replaceLinksBatch(moduleId, links);
+    if (peInfo.strings?.length) {
+      store.replaceStringsBatch(moduleId, peInfo.strings);
+    }
   }
 
   async openNative(settings, detected) {
@@ -1274,17 +1366,23 @@ export class TargetSession {
       }
     }
 
-    const peInfo = await inspectPeBinary(detected.path);
+    let peInfo = isReaCoreAvailable() ? await inspectPe(detected.path) : null;
+    if (!peInfo?.ok) peInfo = await inspectPeBinary(detected.path);
     const isLargeBinary = Boolean(peInfo?.ok && peInfo.fileSize >= 32 * 1024 * 1024);
 
     let goInfo = null;
     let rustInfo = null;
     if (peInfo?.ok && isLargeBinary) {
-      try {
-        const localGo = await extractGoPclntab(detected.path, peInfo, { maxScanBytes: 8 * 1024 * 1024 });
-        if (localGo.ok) goInfo = { is_go: true, go_version: localGo.goVersion, function_count: localGo.functions.length };
-      } catch {
-        goInfo = null;
+      if (peInfo.engine === "rea-core") {
+        const { isGo, goVersion, functionCount } = peInfo.go;
+        if (isGo) goInfo = { is_go: true, go_version: goVersion, function_count: functionCount };
+      } else {
+        try {
+          const localGo = await extractGoPclntab(detected.path, peInfo, { maxScanBytes: 8 * 1024 * 1024 });
+          if (localGo.ok) goInfo = { is_go: true, go_version: localGo.goVersion, function_count: localGo.functions.length };
+        } catch {
+          goInfo = null;
+        }
       }
       try {
         const localRust = await extractRustMetadata(detected.path, peInfo, { maxBytes: 4 * 1024 * 1024 });
@@ -1337,6 +1435,7 @@ export class TargetSession {
     let ghidraStatus = "idle";
     let indexModuleId = null;
     let coverage = null;
+    let indexJob = null;
 
     if (peInfo?.ok) {
       // Anında Açılış (< 3 sn): Streaming PE + .pdata (UNW_FLAG_CHAININFO) + kalıcı SQLite WAL indeks.
@@ -1374,60 +1473,24 @@ export class TargetSession {
           limitations: peInfo.limitations || [],
         });
         indexModuleId = mod.id;
-        if (!mod.reused) {
-          const allFns = [
-            ...(peInfo.functions || []),
-            ...(peInfo.imports || []).map((im) => ({
-              rva: 0,
-              endRva: 0,
-              size: 0,
-              name: `${im.dll}::${im.name}`,
-              nameSource: "import",
-              isExternal: true,
-            })),
-            ...(peInfo.delayImports || []).map((im) => ({
-              rva: 0,
-              endRva: 0,
-              size: 0,
-              name: `${im.dll}::${im.name}`,
-              nameSource: "delay_import",
-              isExternal: true,
-            })),
-          ];
-          store.replaceFunctionsBatch(mod.id, allFns);
-          const links = [
-            ...(peInfo.imports || []).map((im) => ({
-              direction: "import",
-              targetModule: im.dll,
-              symbolName: im.name,
-              ordinal: im.ordinal,
-              kind: "import",
-            })),
-            ...(peInfo.delayImports || []).map((im) => ({
-              direction: "import",
-              targetModule: im.dll,
-              symbolName: im.name,
-              ordinal: im.ordinal,
-              kind: "delay_import",
-            })),
-            ...(peInfo.exports || []).map((ex) => ({
-              direction: "export",
-              targetModule: null,
-              symbolName: ex.name,
-              ordinal: ex.ordinal,
-              rva: ex.rvaNum || 0,
-              kind: ex.forwarder ? "forwarder" : "export",
-            })),
-          ];
-          store.replaceLinksBatch(mod.id, links);
-          if (peInfo.strings?.length) {
-            store.replaceStringsBatch(mod.id, peInfo.strings);
-          }
+        const useCore = peInfo.engine === "rea-core" && canIndexWithCore(store);
+        if (useCore && !mod.stageL2) indexJob = this._startIndexer({ moduleId: mod.id, filePath: detected.path });
+        if (!mod.reused && !(await indexJob?.l1)) {
+          if (this.l2AbortController?.signal.aborted) throw new Error("Hedef açma işlemi iptal edildi.");
+          indexJob = null;
+          this._writeL1(store, mod.id, useCore ? await inspectPeBinary(detected.path) : peInfo);
         }
         coverage = store.getModuleCoverage(mod.id);
-      } catch {
+      } catch (err) {
+        if (this.l2AbortController?.signal.aborted) throw err;
         indexModuleId = null;
         coverage = null;
+        warnings.push({
+          severity: "warning",
+          code: "index_failed",
+          title: "Kalıcı indeks kurulamadı",
+          detail: err?.message || String(err),
+        });
       }
 
       overview = {
@@ -1534,6 +1597,7 @@ export class TargetSession {
       goInfo,
       rustInfo,
     };
+    this.startBackgroundL2Scan(this.activeTarget, indexJob);
     return this.activeTarget;
   }
 

@@ -12,7 +12,8 @@ import {
 } from "../config/defaults.js";
 import { LlamaManager } from "../backend/llamaManager.js";
 import { listCliModels } from "../backend/cliBridge.js";
-import { buildRebuildSpecPrompt, runRebuildWithCli, writeSpecFile } from "../backend/rebuildEngine.js";
+import { wrapUntrustedData } from "../backend/contextGuard.js";
+import { buildRebuildSpecPrompt, isEvidenceAllowedInCleanRoom, runRebuildWithCli, writeSpecFile } from "../backend/rebuildEngine.js";
 import { PlanStore, buildDefaultPlan, buildPlanPrompt, parsePlanJson } from "../backend/investigationPlan.js";
 import { ReaClientManager } from "../backend/reaClient.js";
 import { listRunningPcApps, TargetSession, unwrapReaData } from "../backend/targetResolver.js";
@@ -86,7 +87,14 @@ const targetSession = new TargetSession(
     emitToUi("target:progress", msg);
     emitToUi("log:line", `[HEDEF] ${msg}`);
   },
-  { binaryIndexStore },
+  {
+    binaryIndexStore,
+    onCoverage: (target) => {
+      const { path: targetPath, coverage, limitations } = target;
+      emitToUi("target:coverage", { path: targetPath, coverage, limitations });
+      emitToUi("log:line", `[İNDEKS] ${target.displayName}: ${coverage.summaryText}`);
+    },
+  },
 );
 
 const codeStore = new CodeEvidenceStore();
@@ -705,7 +713,11 @@ ipcMain.handle("plan:generate", async (_ev, { userGoal = "" } = {}) => {
     await llamaManager.ensureStarted(currentSettings);
     const baseUrl = llamaManager.getBaseUrl(currentSettings);
     const modelId = llamaManager.getModelId(currentSettings);
-    const { systemPrompt, userPrompt } = buildPlanPrompt({ targetSummary, userGoal, targetKind });
+    const { systemPrompt, userPrompt } = buildPlanPrompt({
+      targetSummary: wrapUntrustedData(targetSummary, "hedef özeti"),
+      userGoal,
+      targetKind,
+    });
     const res = await orchestrator._callModelStream({
       baseUrl,
       modelId,
@@ -1101,7 +1113,9 @@ ipcMain.handle("agent:send-chat", async (_ev, { history, userMessage, mode, rece
   let ragContext = "";
   try {
     const rag = studioSession.ragContext(userMessage, { budgetChars: 3500 });
+    const cleanRoom = currentSettings.analysisMode === "clean-room";
     ragContext = (rag?.snippets || [])
+      .filter((snippet) => !cleanRoom || isEvidenceAllowedInCleanRoom(snippet))
       .map(
         (snippet) =>
           `- [${snippet.title}${snippet.source ? ` · ${snippet.source}` : ""}] ${String(snippet.text).replace(/\n+/g, " ").slice(0, 700)}`,

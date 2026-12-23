@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { open } from "node:fs/promises";
 import { createHash } from "node:crypto";
 
@@ -142,6 +143,23 @@ async function sampleEntropy(fh, sec, size) {
     }
   }
   return Math.round(e * 100) / 100;
+}
+
+/** Yalnızca başlığa bakar: PE'nin CLR (.NET) dizini var mı? */
+export function hasClrHeader(filePath) {
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const head = Buffer.alloc(4096);
+    const size = fs.readSync(fd, head, 0, head.length, 0);
+    if (size < 64 || head.toString("latin1", 0, 2) !== "MZ") return false;
+    const opt = Buffer.alloc(256);
+    const optSize = fs.readSync(fd, opt, 0, opt.length, head.readUInt32LE(0x3c) + 24);
+    const dirs = opt.readUInt16LE(0) === 0x20b ? 112 : 96;
+    const clr = dirs + 14 * 8;
+    return optSize >= clr + 8 && opt.readUInt32LE(dirs - 4) > 14 && opt.readUInt32LE(clr) > 0;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export async function inspectPeBinary(filePath, opts = {}) {
@@ -408,7 +426,13 @@ export async function inspectPeBinary(filePath, opts = {}) {
         const begin = pdata.readUInt32LE(p);
         const data = pdata.readUInt32LE(p + 4);
         if (!begin) continue;
-        const len = (data & 3) !== 0 ? ((data >>> 2) & 0x7ff) * 4 : 4;
+        let len = ((data >>> 2) & 0x7ff) * 4;
+        if ((data & 3) === 0) {
+          // Paketlenmemiş kayıt: uzunluk .xdata başlığının alt 18 bitindedir.
+          const header = await readRva(data, 4);
+          len = header?.length >= 4 ? (header.readUInt32LE(0) & 0x3ffff) * 4 : 0;
+        }
+        if (!len) continue;
         rawCount++;
         coveredBytes += len;
         addFn(begin, begin + len);

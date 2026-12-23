@@ -15,8 +15,21 @@ const NUMBER_RE = /-?\d+(?:[.,]\d+)?/g;
 const STRING_RE = /"[^"\n]{4,}"/g;
 const IDENT_RE = /\b_?[A-Za-z][A-Za-z0-9_]{2,}\b/g;
 
-function hashBuffer(buffer) {
-  return crypto.createHash("sha256").update(buffer).digest("hex").slice(0, 16);
+// Daha büyük dosyalarda yalnızca özet karşılaştırılır; sayı/string farkı çıkarılmaz.
+const MAX_TOKEN_DIFF_BYTES = 32 * 1024 * 1024;
+
+/** Dosyayı 1 MiB'lık parçalarla özetler; boyuttan bağımsız sabit bellek kullanır. */
+export function hashFileSync(filePath) {
+  const hash = crypto.createHash("sha256");
+  const chunk = Buffer.allocUnsafe(1024 * 1024);
+  const fd = fs.openSync(filePath, "r");
+  let size = 0;
+  try {
+    for (let n; (n = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0; size += n) hash.update(chunk.subarray(0, n));
+  } finally {
+    fs.closeSync(fd);
+  }
+  return { hash: hash.digest("hex"), size };
 }
 
 function walkFiles(root, maxFiles) {
@@ -62,8 +75,7 @@ export function compareVersions({ oldDir, newDir, maxFiles = 300 } = {}) {
     const map = new Map();
     for (const filePath of walkFiles(root, maxFiles)) {
       try {
-        const buffer = fs.readFileSync(filePath);
-        map.set(path.relative(root, filePath).replaceAll("\\", "/"), { hash: hashBuffer(buffer), buffer });
+        map.set(path.relative(root, filePath).replaceAll("\\", "/"), { filePath, ...hashFileSync(filePath) });
       } catch {
         // okunamayan dosya atlanır
       }
@@ -80,8 +92,9 @@ export function compareVersions({ oldDir, newDir, maxFiles = 300 } = {}) {
   for (const [rel, oldEntry] of oldFiles) {
     const newEntry = newFiles.get(rel);
     if (!newEntry || newEntry.hash === oldEntry.hash) continue;
-    const oldText = oldEntry.buffer.toString("utf8");
-    const newText = newEntry.buffer.toString("utf8");
+    const tokenDiffSkipped = Math.max(oldEntry.size, newEntry.size) > MAX_TOKEN_DIFF_BYTES;
+    const oldText = tokenDiffSkipped ? "" : fs.readFileSync(oldEntry.filePath, "utf8");
+    const newText = tokenDiffSkipped ? "" : fs.readFileSync(newEntry.filePath, "utf8");
     const oldTokens = tokensOf(oldText);
     const newTokens = tokensOf(newText);
 
@@ -96,11 +109,12 @@ export function compareVersions({ oldDir, newDir, maxFiles = 300 } = {}) {
       removedNumbers: removedNumbers.slice(0, 30),
       stringDiffs: newStrings.slice(0, 20),
       identifierCount: newTokens.identifiers,
+      ...(tokenDiffSkipped ? { tokenDiffSkipped } : {}),
     });
   }
 
   const balanceSuspect = changed.filter(
-    (entry) => entry.numberDiffs.length > 0 || entry.removedNumbers.length > 0,
+    (entry) => entry.tokenDiffSkipped || entry.numberDiffs.length > 0 || entry.removedNumbers.length > 0,
   );
 
   return {
@@ -127,6 +141,7 @@ export function renderVersionDiffMarkdown(report) {
   ];
   for (const entry of report.changed.slice(0, 50)) {
     lines.push(`## ${entry.path}`);
+    if (entry.tokenDiffSkipped) lines.push("- Dosya 32 MB'tan büyük: değişti, ancak sayı/string farkı çıkarılmadı.");
     if (entry.numberDiffs.length) lines.push(`- Yeni sayılar: ${entry.numberDiffs.join(", ")}`);
     if (entry.removedNumbers.length) lines.push(`- Giden sayılar: ${entry.removedNumbers.join(", ")}`);
     if (entry.stringDiffs.length) lines.push(`- Yeni stringler: ${entry.stringDiffs.map((s) => JSON.stringify(s)).join(" · ")}`);

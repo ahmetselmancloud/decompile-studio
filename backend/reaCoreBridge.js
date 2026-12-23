@@ -1,0 +1,85 @@
+// REA Studio — rea-core.exe (Rust) köprüsü.
+// Her çağrı spawnGuardedProcess ile bellek/süre tavanı altında ayrı süreçte çalışır.
+
+import { REA_CORE_MISSING, resolveReaCore, spawnGuardedProcess } from "./workerGuard.js";
+
+const LINE_LIMIT = 1024 * 1024;
+
+export const isReaCoreAvailable = () => process.platform === "win32" && resolveReaCore() !== null;
+
+function failure(run) {
+  if (run.aborted) return "İşlem kullanıcı tarafından durduruldu.";
+  if (run.timedOut) return "rea-core zaman aşımına uğradı.";
+  return `rea-core hatası (kod=${run.code}): ${(run.stderr || run.stdout).trim().slice(-400) || "çıktı yok"}`;
+}
+
+async function runCore(args, opts) {
+  const core = resolveReaCore();
+  if (!core) throw new Error(REA_CORE_MISSING);
+  return await spawnGuardedProcess(core, args, { memoryLimitMb: 4096, ...opts });
+}
+
+async function runJson(args, opts) {
+  const run = await runCore(args, { timeoutMs: 60_000, maxStdoutBytes: 256 * 1024 * 1024, ...opts });
+  if (run.aborted || run.timedOut) return { ok: false, reason: failure(run) };
+  try {
+    return JSON.parse(run.stdout);
+  } catch {
+    return { ok: false, reason: failure(run) };
+  }
+}
+
+/** peInspector.inspectPeBinary ile aynı alanlar + fragments, rttiTypes, go. */
+export async function inspectPe(filePath, { maxFunctions = 4000, signal = null } = {}) {
+  return await runJson(["inspect-pe", filePath, "--max-functions", String(maxFunctions)], { signal });
+}
+
+export async function disassembleFunction(filePath, rva, { size = null, signal = null } = {}) {
+  const hex = typeof rva === "number" ? `0x${rva.toString(16)}` : String(rva);
+  return await runJson(["disasm", filePath, "--rva", hex, ...(size ? ["--size", String(size)] : [])], { signal });
+}
+
+/** L1 (gerekirse) + L2 indeksini doğrudan SQLite'a yazar; onEvent NDJSON olaylarını alır. `stage: "l1"` L1'de durur. */
+export async function indexModuleL2({
+  filePath,
+  dbPath,
+  moduleId,
+  maxCodeMb = 0,
+  maxStrings = null,
+  stage = "l2",
+  timeoutMs = 20 * 60_000,
+  signal = null,
+  onEvent = () => {},
+}) {
+  const args = [
+    ...["index-l2", filePath, "--db", dbPath, "--module-id", String(moduleId)],
+    ...["--max-code-mb", String(maxCodeMb), "--stage", stage],
+  ];
+  if (maxStrings) args.push("--max-strings", String(maxStrings));
+  let pending = "";
+  let last = null;
+  const decoder = new TextDecoder();
+  const run = await runCore(args, {
+    timeoutMs,
+    signal,
+    onStdout: (chunk) => {
+      const lines = (pending + decoder.decode(chunk, { stream: true })).split("\n");
+      pending = lines.pop().slice(-LINE_LIMIT);
+      for (const line of lines) {
+        let event;
+        try {
+          event = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (event.event === "done" || event.event === "error") last = event;
+        onEvent(event);
+      }
+    },
+  });
+  if (run.aborted) return { ok: false, cancelled: true };
+  return last ?? { ok: false, reason: failure(run) };
+}
+
+/** Yan süreç yalnızca diskteki veritabanına yazabilir. */
+export const canIndexWithCore = (store) => isReaCoreAvailable() && Boolean(store) && store.dbPath !== ":memory:";

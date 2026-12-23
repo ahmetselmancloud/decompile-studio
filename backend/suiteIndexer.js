@@ -1,6 +1,7 @@
 import { readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { inspectPeBinary } from "./peInspector.js";
+import { canIndexWithCore, indexModuleL2, inspectPe } from "./reaCoreBridge.js";
 
 const SYSTEM_DLLS = new Set(
   (
@@ -79,7 +80,7 @@ function flattenImports(list = []) {
     return symbols.map((s) => {
       const name = typeof s === "string" ? s : s.name ?? null;
       const ordinal = typeof s === "string" ? null : s.ordinal ?? null;
-      return { dll: lower(dll), symbol: name ?? `#${ordinal}`, ordinal };
+      return { dll: lower(dll), symbol: name ?? `#${ordinal}`, ordinal, iatRva: Number(s.iatRva ?? 0) };
     });
   });
 }
@@ -121,6 +122,7 @@ export function resolveSuiteLinks(modulesData) {
       importedSymbol: imp.symbol,
       symbol,
       ordinal: imp.ordinal,
+      iatRva: imp.iatRva,
       rva,
       delayed,
       kind,
@@ -201,20 +203,20 @@ export async function indexNativeSuite({
   if (!totalFound) {
     limitations.push({ code: "suite_empty", severity: "warning", message: "İkili dosya bulunamadı veya klasör okunamadı." });
   }
-  const data = [];
+  const useCore = canIndexWithCore(indexStore);
+  const slots = [];
   let next = 0;
   let done = 0;
   let skipped = 0;
 
   const worker = async () => {
     while (next < files.length) {
-      const file = files[next++];
+      const slot = next++;
+      const file = files[slot];
       try {
-        const info = await inspectPeBinary(file, {
-          extractStrings: true,
-          maxStrings: 40,
-          sampleStringBytes: 2 * 1024 * 1024,
-        });
+        const info = useCore
+          ? await inspectPe(file, { maxFunctions: 0 })
+          : await inspectPeBinary(file, { extractStrings: true, maxStrings: 40, sampleStringBytes: 2 * 1024 * 1024 });
         if (!info || info.ok === false) {
           skipped++;
           continue;
@@ -248,12 +250,21 @@ export async function indexNativeSuite({
           pdataCoverage: info.pdataStats?.coverageRatio ?? 0,
           limitations: mod.limitations,
         });
-        Object.assign(mod, { moduleId: saved.id, reused: saved.reused, functionCount: functions.length });
+        Object.assign(mod, { moduleId: saved.id, reused: saved.reused, functionCount: useCore ? info.pdataStats.functionCount : functions.length });
         if (!saved.reused) {
-          indexStore.replaceFunctionsBatch(saved.id, functions);
+          if (useCore) {
+            const res = await indexModuleL2({ filePath: file, dbPath: indexStore.dbPath, moduleId: saved.id, stage: "l1" });
+            if (!res.ok) throw new Error(res.reason || "indeksleme iptal edildi");
+          } else {
+            indexStore.replaceFunctionsBatch(saved.id, functions);
+          }
           if (mod.strings.length) indexStore.replaceStringsBatch(saved.id, mod.strings);
         }
-        data.push(mod);
+        // Fonksiyonlar artık veritabanında; yüzlerce modülün listesi bellekte tutulmaz.
+        info.functions = [];
+        info.fragments = [];
+        if (slot > 0) info.explorerProcedures = [];
+        slots[slot] = mod;
       } catch (error) {
         skipped++;
         limitations.push({ code: "module_inspect_error", severity: "warning", message: `${path.basename(file)}: ${error.message}` });
@@ -264,6 +275,8 @@ export async function indexNativeSuite({
   };
 
   await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, files.length)) }, worker));
+  // En büyük modül, taramanın bitiş sırasından bağımsız olarak ilk (birincil) modüldür.
+  const data = slots.filter(Boolean);
   if (skipped) {
     limitations.push({
       code: "suite_skipped_files",

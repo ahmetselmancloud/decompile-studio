@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
@@ -13,131 +14,22 @@ const MAX_TIMER_MS = 2_147_483_647;
 const OOM_EXIT_CODES = new Set([0xc0000017, 0xc000012d]);
 const OOM_TEXT = "OutOfMemoryError";
 
-// Windows PowerShell 5.1 C# 5 Job Object host: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000) | JOB_OBJECT_LIMIT_JOB_MEMORY (0x0200).
-const HOST_SCRIPT = String.raw`
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-try {
-  try { [Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}
-  Add-Type -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Text;
-using System.Threading;
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const CORE_EXE = "rea-core.exe";
 
-public static class ReaJob {
-  [StructLayout(LayoutKind.Sequential)]
-  struct BasicLimits {
-    public long PerProcessUserTimeLimit;
-    public long PerJobUserTimeLimit;
-    public uint LimitFlags;
-    public UIntPtr MinimumWorkingSetSize;
-    public UIntPtr MaximumWorkingSetSize;
-    public uint ActiveProcessLimit;
-    public UIntPtr Affinity;
-    public uint PriorityClass;
-    public uint SchedulingClass;
-  }
-
-  [StructLayout(LayoutKind.Sequential)]
-  struct IoCounters {
-    public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes;
-  }
-
-  [StructLayout(LayoutKind.Sequential)]
-  struct ExtendedLimits {
-    public BasicLimits Basic;
-    public IoCounters Io;
-    public UIntPtr ProcessMemoryLimit;
-    public UIntPtr JobMemoryLimit;
-    public UIntPtr PeakProcessMemoryUsed;
-    public UIntPtr PeakJobMemoryUsed;
-  }
-
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
-
-  [DllImport("kernel32.dll", SetLastError = true)]
-  static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref ExtendedLimits info, uint length);
-
-  [DllImport("kernel32.dll", SetLastError = true)]
-  static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-
-  static Thread Pump(Stream source, Stream target) {
-    Thread thread = new Thread(delegate() {
-      try {
-        byte[] buffer = new byte[8192];
-        int read;
-        while ((read = source.Read(buffer, 0, buffer.Length)) > 0) {
-          target.Write(buffer, 0, read);
-          target.Flush();
-        }
-      } catch (Exception) { }
-    });
-    thread.IsBackground = true;
-    thread.Start();
-    return thread;
-  }
-
-  public static int Run(string file, string arguments, string cwd, long memoryMb, string marker, string modulePath) {
-    // Handle stays open until host exits so KILL_ON_JOB_CLOSE reaps the entire process tree.
-    IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
-    if (job == IntPtr.Zero) throw new Win32Exception();
-
-    ExtendedLimits limits = new ExtendedLimits();
-    limits.Basic.LimitFlags = 0x2000 | 0x0200;
-    limits.JobMemoryLimit = new UIntPtr((ulong)memoryMb * 1024UL * 1024UL);
-    if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits))))
-      throw new Win32Exception();
-
-    ProcessStartInfo info = new ProcessStartInfo(file, arguments);
-    info.UseShellExecute = false;
-    info.CreateNoWindow = true;
-    info.RedirectStandardInput = true;
-    info.RedirectStandardOutput = true;
-    info.RedirectStandardError = true;
-    info.WorkingDirectory = String.IsNullOrEmpty(cwd) ? Environment.CurrentDirectory : cwd;
-    info.EnvironmentVariables.Remove("REA_JOB_SPEC");
-    info.EnvironmentVariables.Remove("PSModulePath");
-    if (modulePath != null) info.EnvironmentVariables["PSModulePath"] = modulePath;
-
-    Process child = Process.Start(info);
-    if (!AssignProcessToJobObject(job, child.Handle)) {
-      int error = Marshal.GetLastWin32Error();
-      if (!child.WaitForExit(100)) {
-        child.Kill();
-        throw new Win32Exception(error);
-      }
-    }
-
-    Stream stderr = Console.OpenStandardError();
-    byte[] ready = Encoding.ASCII.GetBytes(marker);
-    stderr.Write(ready, 0, ready.Length);
-    stderr.Flush();
-
-    child.StandardInput.BaseStream.Close();
-    Thread outPump = Pump(child.StandardOutput.BaseStream, Console.OpenStandardOutput());
-    Thread errPump = Pump(child.StandardError.BaseStream, stderr);
-    child.WaitForExit();
-    outPump.Join(1000);
-    errPump.Join(1000);
-    return child.ExitCode;
-  }
+/** Paketli uygulamada resources/bin, geliştirmede cargo release çıktısı. Yoksa null. */
+export function resolveReaCore() {
+  const candidates = process.env.REA_CORE_PATH
+    ? [process.env.REA_CORE_PATH]
+    : [
+        process.resourcesPath && path.join(process.resourcesPath, "bin", CORE_EXE),
+        path.join(ROOT, "native", "rea-core", "target", "release", CORE_EXE),
+      ];
+  return candidates.find((p) => p && existsSync(p)) || null;
 }
-'@
-  $spec = $env:REA_JOB_SPEC | ConvertFrom-Json
-  $modulePath = [System.Management.Automation.Language.NullString]::Value
-  if ($null -ne $spec.modulePath) { $modulePath = [string]$spec.modulePath }
-  $code = [ReaJob]::Run($spec.command, $spec.commandLine, $spec.cwd, [long]$spec.memoryLimitMb, $spec.marker, $modulePath)
-  [Environment]::Exit($code)
-} catch {
-  [Console]::Error.WriteLine($_.Exception.Message)
-  [Environment]::Exit(1)
-}
-`;
+
+export const REA_CORE_MISSING =
+  "rea-core.exe bulunamadı; analiz süreci korumasız başlatılmadı. Geliştirmede `npm run build:core` çalıştırın.";
 
 export function computeDynamicHeapGb(binarySizeBytes, totalRamBytes = os.totalmem()) {
   let tier = 24;
@@ -149,58 +41,43 @@ export function computeDynamicHeapGb(binarySizeBytes, totalRamBytes = os.totalme
   return Math.max(2, Math.min(tier, maxSafe));
 }
 
-export function killProcessTree(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return;
-
-  const fallback = () => {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      // Already exited or inaccessible.
-    }
-  };
-
-  if (process.platform !== "win32") {
-    fallback();
-    return;
-  }
-
-  try {
-    const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-      windowsHide: true,
-      stdio: "ignore",
-    });
-    killer.on("error", fallback);
-  } catch {
-    fallback();
-  }
-}
-
 function quoteWindowsArg(value) {
   const arg = String(value);
   if (arg !== "" && !/[\s"]/.test(arg)) return arg;
   return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
 }
 
-function createJobLaunch(command, args, opts) {
-  const { env = process.env, cwd, memoryLimitMb = 0, windowsVerbatimArguments = false } = opts;
-  const root = process.env.SystemRoot || process.env.windir;
-  const full = root && path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const marker = `__REA_JOB_${randomUUID()}__`;
-  const spec = {
-    command,
-    commandLine: windowsVerbatimArguments ? args.join(" ") : args.map(quoteWindowsArg).join(" "),
-    cwd: cwd ? String(cwd) : process.cwd(),
-    memoryLimitMb,
-    marker,
-    modulePath: env.PSModulePath ?? null,
-  };
+// Ham komut satırı kullanılır: rea-core `--` sonrasını çocuğa aynen geçirir, tırnaklar iki kez çözülmez.
+function createGuardLaunch(core, command, args, { memoryLimitMb, timeoutMs, windowsVerbatimArguments }) {
+  const nonce = randomUUID();
+  const childLine = [quoteWindowsArg(command), ...(windowsVerbatimArguments ? args : args.map(quoteWindowsArg))];
   return {
-    file: full && existsSync(full) ? full : "powershell.exe",
-    args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-"],
-    env: { ...env, REA_JOB_SPEC: JSON.stringify(spec) },
-    marker,
+    file: core,
+    argv0: quoteWindowsArg(core),
+    args: [
+      "guard",
+      "--memory-mb",
+      String(Math.max(0, Math.trunc(memoryLimitMb))),
+      "--timeout-ms",
+      String(Math.max(0, Math.trunc(timeoutMs))),
+      "--nonce",
+      nonce,
+      "--",
+      ...childLine,
+    ],
+    marker: `\n__REA_GUARD_${nonce}__`,
   };
+}
+
+/** stderr sonundaki koruyucu raporunu ayırır; nonce sayesinde çocuk süreç bu satırı taklit edemez. */
+function splitGuardReport(stderr, marker) {
+  const at = stderr.lastIndexOf(marker);
+  if (at < 0) return { stderr, report: null };
+  try {
+    return { stderr: stderr.slice(0, at), report: JSON.parse(stderr.slice(at + marker.length)) };
+  } catch {
+    return { stderr, report: null };
+  }
 }
 
 export async function spawnGuardedProcess(command, args = [], opts = {}) {
@@ -214,138 +91,119 @@ export async function spawnGuardedProcess(command, args = [], opts = {}) {
     maxStdoutBytes = 32 * 1024 * 1024,
     maxStderrBytes = 256 * 1024,
     useJobObject = true,
+    onStdout = null,
   } = opts;
 
   const started = Date.now();
-  let timedOut = false;
-  let aborted = Boolean(signal?.aborted);
-  if (aborted) {
-    return {
-      code: -1,
-      stdout: "",
-      stderr: "",
-      timedOut,
-      aborted,
-      oomSuspected: false,
-      durationMs: 0,
-      guardMode: "direct",
-    };
+  const result = (fields) => ({
+    code: -1,
+    stdout: "",
+    stderr: "",
+    timedOut: false,
+    aborted: false,
+    oomSuspected: false,
+    durationMs: Date.now() - started,
+    guardMode: "direct",
+    ...fields,
+  });
+  if (signal?.aborted) return result({ aborted: true });
+
+  let launch = null;
+  if (useJobObject && process.platform === "win32") {
+    const core = resolveReaCore();
+    if (core) launch = createGuardLaunch(core, command, args, { memoryLimitMb, timeoutMs, windowsVerbatimArguments });
+    else if (process.env.REA_ALLOW_UNSAFE_DIRECT_GUARD !== "1") {
+      return result({ stderr: REA_CORE_MISSING, guardMode: "blocked" });
+    }
   }
 
-  const run = (launch) =>
-    new Promise((resolve) => {
-      const out = [];
-      let outBytes = 0;
-      let err = Buffer.alloc(0);
-      let booted = false;
-      let settled = false;
-      let timer;
-      let drain;
-      let child;
+  return await new Promise((resolve) => {
+    const out = [];
+    let outBytes = 0;
+    let err = Buffer.alloc(0);
+    let timedOut = false;
+    let aborted = false;
+    let settled = false;
+    let timer;
+    let drain;
+    let child;
 
-      const onAbort = () => {
-        aborted = true;
-        if (child?.pid) killProcessTree(child.pid);
-      };
+    // Koruyucu ölünce iş nesnesi kapanır ve Windows tüm alt süreç ağacını sonlandırır.
+    const kill = () => child?.kill("SIGKILL");
+    const onAbort = () => {
+      aborted = true;
+      kill();
+    };
 
-      const finish = (code, error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        clearTimeout(drain);
-        signal?.removeEventListener("abort", onAbort);
-        const stderr = err.toString("utf8") + (error ? `\n${error.message}` : "");
-        resolve({
-          code: code ?? -1,
+    const finish = (code, error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(drain);
+      signal?.removeEventListener("abort", onAbort);
+      const raw = err.toString("utf8") + (error ? `\n${error.message}` : "");
+      const { stderr, report } = launch ? splitGuardReport(raw, launch.marker) : { stderr: raw, report: null };
+      resolve(
+        result({
+          code: report?.reason === "spawn_error" ? -1 : (code ?? -1),
           stdout: Buffer.concat(out).toString("utf8"),
-          stderr,
-          booted,
-        });
-      };
+          stderr: report?.error ? `${stderr}\n${report.error}` : stderr,
+          timedOut: timedOut || report?.reason === "timeout",
+          aborted,
+          oomSuspected: OOM_EXIT_CODES.has(code >>> 0) || stderr.includes(OOM_TEXT),
+          peakMemoryBytes: report?.peakJobMemoryBytes ?? null,
+          guardMode: launch ? "win32-job-object" : "direct",
+        }),
+      );
+    };
 
-      try {
-        child = spawn(launch?.file ?? command, launch?.args ?? args, {
-          cwd,
-          env: launch?.env ?? env,
-          shell: false,
-          windowsHide: true,
-          windowsVerbatimArguments: launch ? false : windowsVerbatimArguments,
-          stdio: [launch ? "pipe" : "ignore", "pipe", "pipe"],
-        });
-      } catch (error) {
-        finish(-1, error);
+    try {
+      child = spawn(launch?.file ?? command, launch?.args ?? args, {
+        cwd,
+        env,
+        shell: false,
+        windowsHide: true,
+        windowsVerbatimArguments: launch ? true : windowsVerbatimArguments,
+        ...(launch ? { argv0: launch.argv0 } : {}),
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      finish(-1, error);
+      return;
+    }
+
+    child.stdout.on("data", (chunk) => {
+      if (onStdout) {
+        onStdout(chunk);
         return;
       }
-
-      child.stdout?.on("data", (chunk) => {
-        const part = chunk.subarray(0, Math.max(0, maxStdoutBytes - outBytes));
-        if (part.length) out.push(part);
-        outBytes += part.length;
-      });
-
-      child.stderr?.on("data", (chunk) => {
-        err = Buffer.concat([err, chunk]);
-        if (launch && !booted) {
-          const at = err.indexOf(launch.marker);
-          if (at >= 0) {
-            booted = true;
-            let end = at + Buffer.byteLength(launch.marker);
-            if (err[end] === 13) end++;
-            if (err[end] === 10) end++;
-            err = Buffer.concat([err.subarray(0, at), err.subarray(end)]);
-          }
-        }
-        if (err.length > maxStderrBytes) err = err.subarray(err.length - maxStderrBytes);
-      });
-
-      child.once("error", (error) => finish(-1, error));
-      child.once("close", (code) => finish(code));
-      child.once("exit", () => {
-        drain = setTimeout(() => {
-          child.stdout?.destroy();
-          child.stderr?.destroy();
-        }, 1500);
-      });
-
-      if (timeoutMs > 0) {
-        const remaining = Math.max(1, timeoutMs - (Date.now() - started));
-        timer = setTimeout(() => {
-          timedOut = true;
-          if (child?.pid) killProcessTree(child.pid);
-        }, Math.min(remaining, MAX_TIMER_MS));
-      }
-
-      signal?.addEventListener("abort", onAbort, { once: true });
-      if (signal?.aborted) onAbort();
-
-      if (launch && child.stdin) {
-        child.stdin.on("error", () => {});
-        child.stdin.end(`${HOST_SCRIPT}\n\n`);
-      }
+      const part = chunk.subarray(0, Math.max(0, maxStdoutBytes - outBytes));
+      if (part.length) out.push(part);
+      outBytes += part.length;
+    });
+    child.stderr.on("data", (chunk) => {
+      err = Buffer.concat([err, chunk]);
+      if (err.length > maxStderrBytes) err = err.subarray(err.length - maxStderrBytes);
+    });
+    child.once("error", (error) => finish(-1, error));
+    child.once("close", (code) => finish(code));
+    child.once("exit", () => {
+      drain = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, 1500);
     });
 
-  const canUseJob =
-    useJobObject && memoryLimitMb > 0 && process.platform === "win32";
-  const launch = canUseJob ? createJobLaunch(command, args, opts) : null;
-  let result = await run(launch);
-  let guardMode = launch ? "win32-job-object" : "direct";
-
-  const guardBootFailed = launch && !result.booted && !timedOut && !aborted;
-  if (guardBootFailed) {
-    result = await run(null);
-    guardMode = "direct";
-  }
-
-  const { code, stdout, stderr } = result;
-  const oomSuspected = OOM_EXIT_CODES.has(code >>> 0) || stderr.includes(OOM_TEXT);
-  return {
-    code,
-    stdout,
-    stderr,
-    timedOut,
-    aborted,
-    oomSuspected,
-    durationMs: Date.now() - started,
-    guardMode,
-  };
+    if (timeoutMs > 0) {
+      // Süreyi koruyucu uygular; buradaki sayaç yalnızca koruyucu yanıt vermezse devreye girer.
+      timer = setTimeout(
+        () => {
+          timedOut = true;
+          kill();
+        },
+        Math.min(timeoutMs + (launch ? 2000 : 0), MAX_TIMER_MS),
+      );
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }

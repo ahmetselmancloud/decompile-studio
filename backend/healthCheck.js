@@ -106,7 +106,7 @@ function checkJava(settings) {
       "Java",
       "fail",
       `Java çalıştırılabilir dosyası bulunamadı: ${candidate}`,
-      "Ayarlar → JDK Klasörü alanına bin/java.exe içeren JDK 21+ klasörünü yaz.",
+      "Ayarlar → JDK Klasörü alanına bin/java.exe içeren JDK 25+ klasörünü yaz.",
     );
   }
 
@@ -117,7 +117,7 @@ function checkJava(settings) {
       "Java",
       "fail",
       "Java yolu tanımlı değil (JAVA_HOME boş).",
-      "Ghidra için JDK 21+ gerekir. Ayarlar → JDK Klasörü alanına jdk-21 gibi bir klasör yaz.",
+      "Ghidra için JDK 25+ gerekir. Ayarlar → JDK Klasörü alanına jdk-25 gibi bir klasör yaz.",
     );
   }
   const envCandidate = javaBinaryFor(envHome);
@@ -131,7 +131,7 @@ function checkJava(settings) {
     "Java",
     "fail",
     `JAVA_HOME Java çalıştırılabilir dosyası içermiyor: ${envCandidate}`,
-    "Ayarlar → JDK Klasörü alanına bin/java.exe içeren JDK 21+ klasörünü yaz.",
+    "Ayarlar → JDK Klasörü alanına bin/java.exe içeren JDK 25+ klasörünü yaz.",
   );
 }
 

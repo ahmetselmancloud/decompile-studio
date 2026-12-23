@@ -379,6 +379,19 @@ function renderTargetWarnings(warnings) {
   container.classList.remove("hidden");
 }
 
+function renderTargetMeta(target) {
+  const parts = [target.kind.toUpperCase()];
+  if (target.runtimeHint) parts.push(target.runtimeHint);
+  if (target.runtimeHints?.length) parts.push(target.runtimeHints.join(", "));
+  if (target.apkParts?.length > 1) parts.push(`${target.apkParts.length} APK parçası`);
+  if (target.coverage?.summaryText) {
+    parts.push(target.coverage.summaryText);
+  } else if (target.totalItems !== undefined) {
+    parts.push(`${target.totalItems} öğe`);
+  }
+  els.activeTargetMeta.textContent = parts.join(" · ");
+}
+
 function renderActiveTarget(target) {
   state.activeTarget = target;
   if (!target) {
@@ -392,16 +405,7 @@ function renderActiveTarget(target) {
   }
 
   els.activeTargetName.textContent = target.displayName;
-  const parts = [target.kind.toUpperCase()];
-  if (target.runtimeHint) parts.push(target.runtimeHint);
-  if (target.runtimeHints?.length) parts.push(target.runtimeHints.join(", "));
-  if (target.apkParts?.length > 1) parts.push(`${target.apkParts.length} APK parçası`);
-  if (target.coverage?.summaryText) {
-    parts.push(target.coverage.summaryText);
-  } else if (target.totalItems !== undefined) {
-    parts.push(`${target.totalItems} öğe`);
-  }
-  els.activeTargetMeta.textContent = parts.join(" · ");
+  renderTargetMeta(target);
   renderTargetWarnings(target.warnings || []);
   const showDeepBtn =
     target.kind === "native" && target.ghidraStatus !== "ready" && target.ghidraStatus !== "rizin";
@@ -3206,6 +3210,11 @@ api.onEvent("rea:status", (st) => updatePill(els.reaPill, els.reaPillText, "REA"
 api.onEvent("model:identity", (identity) => applyModelIdentity(identity));
 api.onEvent("log:line", appendLog);
 api.onEvent("target:progress", showTargetProgress);
+api.onEvent("target:coverage", ({ path, coverage, limitations }) => {
+  if (state.activeTarget?.path !== path) return;
+  Object.assign(state.activeTarget, { coverage, limitations });
+  renderTargetMeta(state.activeTarget);
+});
 
 api.onEvent("code:updated", (codeState) => {
   const prevLen = state.codeItems.length;

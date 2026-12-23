@@ -1,193 +1,102 @@
 #!/usr/bin/env node
-// scripts/scale-benchmark.mjs — Faz 1 büyük ölçek benchmark'ı (ör. 365 MB msedge.dll).
-import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+// scripts/scale-benchmark.mjs — rea-core.exe ölçümü: guard ek süresi, açılış, L2 indeksi, ana iş parçacığı blokajı.
+// Kullanım: node scripts/scale-benchmark.mjs [pe-yolu]
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { performance } from "node:perf_hooks";
-import { inspectPeBinary, searchBinaryStrings } from "../backend/peInspector.js";
+import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { BinaryIndexStore } from "../backend/binaryIndexStore.js";
-import { spawnGuardedProcess, computeDynamicHeapGb } from "../backend/workerGuard.js";
+import { inspectPe } from "../backend/reaCoreBridge.js";
+import { TargetSession } from "../backend/targetResolver.js";
+import { spawnGuardedProcess } from "../backend/workerGuard.js";
 
 const MB = 1024 * 1024;
-const round = (n) => Math.round(n * 100) / 100;
-let peakRss = 0;
-const sampleRss = () => {
-  peakRss = Math.max(peakRss, process.memoryUsage().rss);
-};
+const round = (n) => Math.round(n * 10) / 10;
 
 function findTarget() {
   if (process.argv[2]) return path.resolve(process.argv[2]);
-  const root = "C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application";
-  if (process.platform === "win32" && existsSync(root)) {
-    const versions = readdirSync(root).sort((a, b) =>
-      b.localeCompare(a, undefined, { numeric: true }),
-    );
-    const hit = versions.map((v) => path.join(root, v, "msedge.dll")).find((p) => existsSync(p));
+  for (const root of ["EdgeCore", "EdgeWebView\\Application"].map((d) => `C:\\Program Files (x86)\\Microsoft\\${d}`)) {
+    if (!existsSync(root)) continue;
+    const hit = readdirSync(root)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+      .map((v) => path.join(root, v, "msedge.dll"))
+      .find((p) => existsSync(p));
     if (hit) return hit;
   }
   return process.execPath;
 }
 
-async function timed(fn) {
-  const start = performance.now();
-  const value = await fn();
-  sampleRss();
-  return { value, ms: round(performance.now() - start) };
+async function sampleMs(fn, count) {
+  const times = [];
+  for (let i = 0; i < count; i++) {
+    const start = performance.now();
+    await fn();
+    times.push(performance.now() - start);
+  }
+  times.sort((a, b) => a - b);
+  return { median: round(times[Math.floor(count / 2)]), p95: round(times[Math.ceil(count * 0.95) - 1]) };
 }
 
-async function percentiles(fn, count = 20) {
-  const times = [];
-  for (let i = 0; i < count; i++) times.push((await timed(() => fn(i))).ms);
-  times.sort((a, b) => a - b);
-  const at = (p) => times[Math.min(count - 1, Math.max(0, Math.ceil(p * count) - 1))];
-  return { p50: at(0.5), p95: at(0.95) };
-}
+const CMD = ["cmd.exe", ["/d", "/c", "exit 0"]];
+const direct = () => new Promise((resolve) => spawn(...CMD, { windowsHide: true, stdio: "ignore" }).on("close", resolve));
+const guarded = () => spawnGuardedProcess(...CMD, { memoryLimitMb: 512, timeoutMs: 10_000, useJobObject: true });
 
 const targetPath = findTarget();
-const dbPath = path.join(os.tmpdir(), `rea-bench-${process.pid}.db`);
-const dbFiles = ["", "-wal", "-shm"].map((suffix) => dbPath + suffix);
-const sampler = setInterval(sampleRss, 50);
-let store;
+const dir = mkdtempSync(path.join(os.tmpdir(), "rea-bench-"));
+const store = new BinaryIndexStore({ dbPath: path.join(dir, "index.db") });
+const noRea = { callTool: async () => { throw new Error("benchmark: REA kapalı"); } };
+const session = new TargetSession(noRea, () => {}, { binaryIndexStore: store });
+const loop = monitorEventLoopDelay({ resolution: 1 });
 
 try {
-  const info = statSync(targetPath);
-  const { value: pe, ms: peMs } = await timed(() => inspectPeBinary(targetPath));
-  if (!pe.ok) throw new Error(`PE parse failed: ${pe.reason}`);
+  await guarded(); // ilk çalıştırmadaki disk/AV maliyeti ölçüme girmesin
+  const base = await sampleMs(direct, 20);
+  const guard = await sampleMs(guarded, 20);
+  const inspect = await sampleMs(() => inspectPe(targetPath), 3);
 
-  const functions = pe.functions ?? [];
-  const exports = pe.exports ?? [];
-  const links = [
-    ...(pe.imports ?? []).map((im) => ({
-      direction: "import",
-      targetModule: im.dll,
-      symbolName: im.name,
-      ordinal: im.ordinal,
-      kind: "import",
-    })),
-    ...(pe.delayImports ?? []).map((im) => ({
-      direction: "import",
-      targetModule: im.dll,
-      symbolName: im.name,
-      ordinal: im.ordinal,
-      kind: "delay_import",
-    })),
-    ...exports.map((ex) => ({
-      direction: "export",
-      targetModule: null,
-      symbolName: ex.name,
-      ordinal: ex.ordinal,
-      rva: ex.rvaNum || 0,
-      kind: ex.forwarder ? "forwarder" : "export",
-    })),
-  ];
+  loop.enable();
+  const start = performance.now();
+  const target = await session.openLocalTarget({}, targetPath);
+  const openMs = round(performance.now() - start);
+  const openBlockMs = round(loop.max / 1e6);
+  loop.reset();
+  const done = await session.l2Done;
+  const totalMs = round(performance.now() - start);
+  const l2BlockMs = round(loop.max / 1e6);
+  loop.disable();
+  if (!done?.ok) throw new Error(`L2 başarısız: ${JSON.stringify(done)}`);
 
-  store = new BinaryIndexStore({ dbPath });
-  const moduleInput = {
-    path: targetPath,
-    displayName: path.basename(targetPath),
-    arch: pe.arch,
-    is64: pe.is64,
-    imageBase: pe.imageBaseHex,
-    fileSize: pe.fileSize,
-    mtimeMs: pe.mtimeMs,
-    quickFingerprint: pe.quickFingerprint,
-    packedLikely: pe.packedLikely,
-    pdataCoverage: pe.pdataStats?.coverageRatio ?? 0,
-    limitations: pe.limitations ?? [],
-  };
-
-  let moduleId;
-  const cold = await timed(() => {
-    const mod = store.upsertModule(moduleInput);
-    moduleId = mod.id;
-    store.replaceFunctionsBatch(moduleId, functions);
-    store.replaceLinksBatch(moduleId, links);
-    store.replaceStringsBatch(moduleId, pe.strings ?? []);
-  });
-
-  const dbMb = round(
-    dbFiles.slice(0, 2).reduce((sum, f) => sum + (existsSync(f) ? statSync(f).size : 0), 0) / MB,
-  );
-  const warm = await timed(() => store.upsertModule(moduleInput));
-
-  const searchTerm = exports.find((e) => e.name && e.name.length >= 4)?.name || "main";
-  const page = await percentiles(() => store.queryExplorerItems({ moduleId, offset: 0, limit: 50 }));
-  const search = await percentiles(() =>
-    store.queryExplorerItems({ moduleId, query: searchTerm, limit: 20 }),
-  );
-  const rva = await percentiles((i) => {
-    const fn = functions[Math.floor((i * functions.length) / 20)];
-    const q = fn ? fn.rvaHex : "0x1000";
-    return store.queryExplorerItems({ moduleId, query: q, limit: 1 });
-  });
-  const strings = await timed(() =>
-    searchBinaryStrings(targetPath, "http", { limit: 20, maxBytes: 16 * MB }),
-  );
-
-  const normal = await spawnGuardedProcess(process.execPath, ["-e", "process.exit(0)"], {
-    memoryLimitMb: 512,
-    timeoutMs: 10_000,
-    useJobObject: true,
-  });
-
-  const controller = new AbortController();
-  let abortedAt;
-  const timer = setTimeout(() => {
-    abortedAt = performance.now();
-    controller.abort();
-  }, 350);
-  const abortRes = await spawnGuardedProcess(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], {
-    memoryLimitMb: 512,
-    timeoutMs: 15_000,
-    signal: controller.signal,
-    useJobObject: true,
-  });
-  clearTimeout(timer);
-  const abortKillMs = abortedAt === undefined ? null : round(performance.now() - abortedAt);
-  sampleRss();
-
+  const moduleId = target.indexModuleId;
+  const page = await sampleMs(() => store.queryExplorerItems({ moduleId, offset: 0, limit: 50 }), 20);
   const results = {
     targetPath,
-    fileSizeMb: round((pe.fileSize ?? info.size) / MB),
-    peMs,
-    pdataStats: pe.pdataStats,
-    imports: pe.imports?.length ?? 0,
-    delayImports: pe.delayImports?.length ?? 0,
-    exports: exports.length,
-    limitations: (pe.limitations ?? []).map((l) => l.code),
-    coldIndexMs: cold.ms,
-    dbMb,
-    warmMs: warm.ms,
-    warmReused: Boolean(warm.value?.reused),
-    pageP50Ms: page.p50,
+    fileSizeMb: round(statSync(targetPath).size / MB),
+    guardOverheadMedianMs: round(guard.median - base.median),
+    guard,
+    direct: base,
+    inspectPeMedianMs: inspect.median,
+    openMs,
+    openPlusL2Ms: totalMs,
+    mainThreadMaxBlockMs: { open: openBlockMs, l2: l2BlockMs },
+    functions: done.functionCount,
+    fragments: done.fragmentCount,
+    strings: done.stringCount,
+    edges: done.edgeCount,
+    edgesByKind: done.edgesByKind,
+    coverage: target.coverage.summaryText,
     pageP95Ms: page.p95,
-    searchTerm,
-    searchP50Ms: search.p50,
-    searchP95Ms: search.p95,
-    rvaP50Ms: rva.p50,
-    streamStringMs: strings.ms,
-    guardMode: normal.guardMode,
-    abortKillMs,
-    aborted: abortRes.aborted,
-    dynamicHeapGb: computeDynamicHeapGb(pe.fileSize ?? info.size),
-    peakRssMb: round(peakRss / MB),
+    dbMb: round(statSync(path.join(dir, "index.db")).size / MB),
   };
-
   const gates = {
-    "peMs <= 3000": peMs <= 3000,
-    "pageP95Ms <= 10": page.p95 <= 10,
-    "searchP95Ms <= 10": search.p95 <= 10,
-    "abortKillMs <= 2000": abortKillMs !== null && abortKillMs <= 2000 && abortRes.aborted,
-    "warmReused === true": results.warmReused === true,
+    "guardOverheadMedianMs <= 50": results.guardOverheadMedianMs <= 50,
+    "edges > 0": results.edges > 0,
+    "l2 blokajı <= 100 ms": l2BlockMs <= 100,
   };
-
   console.log(JSON.stringify({ results, gates }, null, 2));
   if (!Object.values(gates).every(Boolean)) process.exitCode = 1;
 } finally {
-  clearInterval(sampler);
-  try {
-    store?.close?.();
-  } finally {
-    for (const file of dbFiles) rmSync(file, { force: true });
-  }
+  await session.closeCurrent({});
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
 }
