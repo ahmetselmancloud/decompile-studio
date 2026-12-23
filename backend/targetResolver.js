@@ -1,3 +1,4 @@
+import { locale } from "../ui/lib/i18n.js";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -1265,7 +1266,7 @@ export class TargetSession {
       displayName: path.basename(detected.path),
       path: primary?.path || detected.path,
       suiteDir: detected.path,
-      runtimeHint: `Native Suite (${suite.modules.length} modül · ${totalFunctions.toLocaleString("tr-TR")} fn · %${Math.round((suite.links?.resolutionRatio || 0) * 100)} link)`,
+      runtimeHint: `Native Suite (${suite.modules.length} modül · ${totalFunctions.toLocaleString(locale())} fn · %${Math.round((suite.links?.resolutionRatio || 0) * 100)} link)`,
       peInfo: primary?.peInfo || null,
       indexModuleId: primary?.moduleId || null,
       suiteModules: suite.modules.map(({ peInfo: _p, ...m }) => m),
@@ -1456,7 +1457,7 @@ export class TargetSession {
     if (peInfo?.ok) {
       // Anında Açılış (< 3 sn): Streaming PE + .pdata (UNW_FLAG_CHAININFO) + kalıcı SQLite WAL indeks.
       this.onProgress(
-        `Hızlı PE + .pdata analizi tamamlandı (${(peInfo.pdataStats?.functionCount ?? 0).toLocaleString("tr-TR")} fonksiyon)...`,
+        `Hızlı PE + .pdata analizi tamamlandı (${(peInfo.pdataStats?.functionCount ?? 0).toLocaleString(locale())} fonksiyon)...`,
       );
       if (!isLargeBinary) {
         try {

@@ -1,3 +1,5 @@
+import { locale } from "./i18n.js";
+
 export const EVIDENCE_KIND_LABELS = {
   code: "Kod",
   web: "Web",
@@ -15,5 +17,5 @@ export const CLAIM_STATUS_LABELS = {
 export function formatEvidenceDate(value) {
   if (!value) return "tarih yok";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString("tr-TR");
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString(locale());
 }

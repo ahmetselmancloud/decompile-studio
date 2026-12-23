@@ -23,6 +23,7 @@
     "rea-agents": "6.7.0"
   },
   "devDependencies": {
+    "@babel/parser": "^8.0.4",
     "@electron/packager": "^20.3.1",
     "electron": "^45.8.2"
   }

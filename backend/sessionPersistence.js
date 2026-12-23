@@ -4,6 +4,7 @@
 // üzerinden SQLite'a bağlar. Hedef açıldığında proje oluşturur/yükler, sepeti,
 // sohbeti ve aktivite zaman çizelgesini yeniden açar.
 
+import { locale, tr } from "../ui/lib/i18n.js";
 import fs from "node:fs";
 import path from "node:path";
 import { EXPORTS_DIR } from "../config/defaults.js";
@@ -482,11 +483,11 @@ export class StudioSession {
       text = lines.join("\n");
     } else {
       const lines = [
-        `# ${project.name} — ${onlyVerified ? "Doğrulanmış " : ""}İddialar`,
-        `Tarih: ${new Date().toLocaleString("tr-TR")}`,
-        `Dışa aktarılan: ${rows.length} / ${claims.length} iddia${onlyVerified ? " (yalnızca doğrulanmışlar)" : ""}`,
+        `# ${project.name} — ${tr(onlyVerified ? "Doğrulanmış İddialar" : "İddialar")}`,
+        `${tr("Tarih")}: ${new Date().toLocaleString(locale())}`,
+        `${tr(`Dışa aktarılan: ${rows.length} / ${claims.length} iddia`)}${onlyVerified ? tr(" (yalnızca doğrulanmışlar)") : ""}`,
         "",
-        "| İddia | Değer | Birim | Durum | Kanıt |",
+        tr("| İddia | Değer | Birim | Durum | Kanıt |"),
         "|---|---|---|---|---|",
       ];
       for (const claim of rows) {

@@ -9,7 +9,7 @@ function safeId(projectId) {
 }
 
 function isExcludedGoal(userGoal = "") {
-  return /hariç/i.test(String(userGoal));
+  return /hariç|\b(?:except|exclud\w*|without)\b/i.test(String(userGoal));
 }
 
 export function buildPlanPrompt({ targetSummary = "", userGoal = "", targetKind = "native" } = {}) {
@@ -24,7 +24,7 @@ export function buildPlanPrompt({ targetSummary = "", userGoal = "", targetKind 
     "- prompt: yalnızca bu modüle odaklanan, hedefe özel, somut Türkçe bir araştırma talimatı. İlgili string ve fonksiyonları ara, XREF'leri kontrol et ve gerçek kodu incele.",
     '- Kullanıcı bir konuyu hariç tutmuşsa (ör. "faturalandırma hariç") o modülü "skipped": true olarak işaretle; yine de listede tut.',
     "- Diğer modüllerde skipped değeri false olmalı.",
-  ].join("\n");
+  ].join("\n") + replyLanguageRule();
 
   const userPrompt = [
     `Hedef türü: ${targetKind}`,

@@ -1,3 +1,4 @@
+import { locale, tr } from "../ui/lib/i18n.js";
 import fs from "node:fs";
 import path from "node:path";
 import { listPackage, extractFile } from "@electron/asar";
@@ -231,15 +232,15 @@ export class CodeEvidenceStore {
     const outPath = path.join(exportsDir, `${safeName}_${stamp}.md`);
 
     const lines = [
-      `# ${targetName} — Çıkarılan Özellik Kodları`,
-      `Tarih: ${new Date().toLocaleString("tr-TR")}`,
-      `Toplam Kod Parçası: ${selected.length}`,
+      tr(`# ${targetName} — Çıkarılan Özellik Kodları`),
+      `${tr("Tarih")}: ${new Date().toLocaleString(locale())}`,
+      tr(`Toplam Kod Parçası: ${selected.length}`),
       "",
     ];
     for (const item of selected) {
       lines.push(`## ${item.title}`);
-      lines.push(`- Kaynak: \`${item.source}\``);
-      lines.push(`- Dil: \`${item.language}\``);
+      lines.push(`- ${tr("Kaynak")}: \`${item.source}\``);
+      lines.push(`- ${tr("Dil")}: \`${item.language}\``);
       lines.push("");
       lines.push("```" + item.language);
       lines.push(item.code.trimEnd());

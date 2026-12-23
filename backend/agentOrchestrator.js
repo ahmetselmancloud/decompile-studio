@@ -1,3 +1,5 @@
+import { adoptTextToolCalls, stripTextToolCalls } from "./textToolCalls.js";
+import { locale, replyLanguageRule, tr } from "../ui/lib/i18n.js";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -51,8 +53,8 @@ import { WORKSPACE_DIR } from "../config/defaults.js";
 
 function stripAuditBlocks(text) {
   return String(text || "")
-    .replace(/\n*(?:---\s*\n*)?(?:#{1,4}\s*)?Kanıt denetimi[\s\S]*$/gi, "")
-    .replace(/\n*⚠️ \*\*Kanıt kapıları[\s\S]*$/g, "")
+    .replace(/\n*(?:---\s*\n*)?(?:#{1,4}\s*)?(?:Kanıt denetimi|Evidence audit)[\s\S]*$/gi, "")
+    .replace(/\n*⚠️ \*\*(?:Kanıt kapıları|Evidence gates)[\s\S]*$/g, "")
     .trim();
 }
 
@@ -260,7 +262,7 @@ function looksLikeStallingPlan(text) {
   if (!clean) return true;
   if (clean.includes("```")) return false;
   if (clean.length > 520) return false;
-  return /(yapalım|arayalım|inceleyelim|kontrol edelim|bakalım|deneyelim|başlayalım|tarayalım|devam edelim|bulalım|görelim|başlayıp|inceleyeceğim|çıkaracağım|bakacağım|deneyeceğim|atacağım|geçiyorum|başlıyorum|devam ediyorum|devam edeceğim)/i.test(
+  return /(yapalım|arayalım|inceleyelim|kontrol edelim|bakalım|deneyelim|başlayalım|tarayalım|devam edelim|bulalım|görelim|başlayıp|inceleyeceğim|çıkaracağım|bakacağım|deneyeceğim|atacağım|geçiyorum|başlıyorum|devam ediyorum|devam edeceğim|\blet's\b|\blet me\b(?! know)|\bi(?:'ll| will)\b|\bwe(?:'ll| will| can now)\b)/i.test(
     clean,
   );
 }
@@ -2174,10 +2176,11 @@ export class AgentOrchestrator {
       throw new Error(`Model API hatası (${res.status}): ${errBody.slice(0, 400)}`);
     }
 
-    return await readSseChatCompletion(res.body, signal, (ev) => {
+    const turn = await readSseChatCompletion(res.body, signal, (ev) => {
       if (ev.type === "thinking") emit("thinking", ev.text);
       if (ev.type === "token") emit("token", ev.text);
     });
+    return adoptTextToolCalls(turn, tools);
   }
 
   _runGates(text, corpus) {
@@ -2217,7 +2220,7 @@ export class AgentOrchestrator {
         const still = rejectedClaims(this._runGates(repaired, corpus));
         if (still.length <= rejected.length) [answer, rejected] = [repaired, still];
       }
-      if (rejected.length) answer = `${HYPOTHESIS_NOTE}\n\n${answer}`;
+      if (rejected.length) answer = `${tr(HYPOTHESIS_NOTE)}\n\n${answer}`;
       emit("answer_replace", { text: answer });
     }
     return this._applyClaimAudit(answer, corpus, emit);
@@ -2236,7 +2239,10 @@ export class AgentOrchestrator {
           if (type !== "token") emit(type, data);
         },
       });
-      return turn.content;
+      // Düzeltme yerine araç çağrısı yazdıysa düzeltme sayılmaz; ilk yanıt kalır.
+      const cleaned = stripTextToolCalls(turn.content, getToolsForTarget(this.targetSession?.activeTarget));
+      // Küçük modeller düzeltme isteminin kendisini de yankılayabilir.
+      return cleaned === turn.content && !cleaned.includes("Reddedilen iddialar:") ? cleaned : "";
     };
   }
 
@@ -2305,7 +2311,7 @@ export class AgentOrchestrator {
       `6. ${UNTRUSTED_SOURCE_RULE}`,
     ].join("\n");
     const messages = [
-      { role: "system", content: `${systemPrompt}${activityBlock}${ragBlock}` },
+      { role: "system", content: `${systemPrompt}${activityBlock}${ragBlock}${replyLanguageRule()}` },
       ...history.slice(-8).map((m) => ({
         role: m.role,
         content: m.role === "assistant" ? stripAuditBlocks(m.content) : m.content,
@@ -2335,6 +2341,7 @@ export class AgentOrchestrator {
         temperature: this._modelTemperature(settings, "extractor"),
       });
       if (turn.content) text += turn.content;
+      if (turn.adopted) emit("answer_replace", { text });
       if (!turn.toolCalls || turn.toolCalls.length === 0) break;
 
       messages.push({
@@ -2442,7 +2449,7 @@ export class AgentOrchestrator {
     const memoryBlock = memoryPrompt ? `\n\n${wrapUntrustedData(memoryPrompt.trim(), "bellek")}` : "";
     const systemMsg = {
       role: "system",
-      content: `${buildSystemPrompt(target)}${memoryBlock}${activityBlock}${ragBlock}${prefetchBlock}`,
+      content: `${buildSystemPrompt(target)}${memoryBlock}${activityBlock}${ragBlock}${prefetchBlock}${replyLanguageRule()}`,
     };
     const trimmedHistory = history.slice(-8).map((m) => ({
       role: m.role,
@@ -2531,6 +2538,12 @@ export class AgentOrchestrator {
       if (assistantContent) {
         fullAssistantText += assistantContent;
       }
+      // Akışta görünen ham JSON çağrısı ekrandan kalkar.
+      if (turnResult.adopted) emit("answer_replace", { text: fullAssistantText });
+      if (assistantContent && toolCalls?.length) {
+        fullAssistantText += "\n\n";
+        emit("token", "\n\n");
+      }
 
       if (!toolCalls || toolCalls.length === 0) {
         const stalling = looksLikeStallingPlan(assistantContent);
@@ -2614,7 +2627,7 @@ export class AgentOrchestrator {
           messages.push({
             role: "user",
             content:
-              "Plan/yorum yazmayı bırak. Şu ana kadar araçlarla gerçekten gördüklerini kullanarak kullanıcıya NET sonuç ver: bulunan sınıf/metot/kod, mekanizma, engel ve sonraki adım. Yeni araç çağırma, görmediğin kodu uydurma.",
+              "Plan/yorum yazmayı bırak. Şu ana kadar araçlarla gerçekten gördüklerini kullanarak kullanıcıya NET sonuç ver: bulunan sınıf/metot/kod, mekanizma, engel ve sonraki adım. Yeni araç çağırma, görmediğin kodu uydurma." + replyLanguageRule(),
           });
           if (fullAssistantText) {
             fullAssistantText += "\n\n";
@@ -2631,9 +2644,8 @@ export class AgentOrchestrator {
             maxTokens: 2048,
             temperature: this._modelTemperature(settings, "explainer"),
           });
-          if (finalTurn.content) {
-            fullAssistantText += finalTurn.content;
-          }
+          fullAssistantText = stripTextToolCalls(fullAssistantText + finalTurn.content, tools);
+          emit("answer_replace", { text: fullAssistantText });
           stopReason = "forced_summary";
           break;
         }
@@ -2901,7 +2913,7 @@ export class AgentOrchestrator {
 
       messages.push({
         role: "user",
-        content: `${reasonNote} Yeni araç çağırmadan, şu ana kadar araç çıktılarından gerçekten gördüğün sınıf/metot isimlerini, çıkarılan kod bloklarını, bulguları ve varsa karartma/şifreleme/sunucu-tarafı gibi engelleri kullanıcıya Türkçe olarak net biçimde özetle. Görmediğin hiçbir kodu uydurma.`,
+        content: `${reasonNote} Yeni araç çağırmadan, şu ana kadar araç çıktılarından gerçekten gördüğün sınıf/metot isimlerini, çıkarılan kod bloklarını, bulguları ve varsa karartma/şifreleme/sunucu-tarafı gibi engelleri kullanıcıya net biçimde özetle. Görmediğin hiçbir kodu uydurma.${replyLanguageRule() || " Yanıtı Türkçe yaz."}`,
       });
 
       if (fullAssistantText) {
@@ -2920,9 +2932,8 @@ export class AgentOrchestrator {
         maxTokens: 2048,
         temperature: this._modelTemperature(settings, "explainer"),
       });
-      if (finalTurn.content) {
-        fullAssistantText += finalTurn.content;
-      }
+      fullAssistantText = stripTextToolCalls(fullAssistantText + finalTurn.content, tools);
+      emit("answer_replace", { text: fullAssistantText });
     }
 
     const turnArtifacts = (this.codeStore?.getState?.().items || [])
@@ -3186,7 +3197,7 @@ export class AgentOrchestrator {
         updateStep(
           running,
           codeCount > 0 ? "ok" : "warn",
-          `${decompiled.length} fonksiyon, ${totalChars.toLocaleString("tr-TR")} karakter C kodu`,
+          `${decompiled.length} fonksiyon, ${totalChars.toLocaleString(locale())} karakter C kodu`,
           { kind: "decompile", functionCount: decompiled.length, chars: totalChars },
         );
         if (codeCount === 0) {
@@ -3234,7 +3245,8 @@ export class AgentOrchestrator {
             content:
               "Sen REA Studio'nun kanıt açıklayıcısısın. Sana yalnızca uygulamanın gerçekten çıkardığı kod parçaları verilir. Görevin: bu kodu sade Türkçe ile adım adım açıklamak. Kurallar: (1) Sana verilmeyen hiçbir kodu, sınıfı, metodu veya formülü uydurma. (2) Her iddiayı 'Sınıf::Metot' biçiminde bir kod parçasına bağla. (3) Kodun tamamını tekrar yazma; önemli satırlara atıf yap. (4) Önce 'ne buldum', sonra 'mekanizma', en sonda 'engel/sonraki adım' başlıklarıyla kısa ve net yaz. " +
               UNTRUSTED_SOURCE_RULE +
-              activityNote,
+              activityNote +
+              replyLanguageRule(),
           },
           { role: "user", content: evidencePrompt },
         ];
@@ -3252,7 +3264,7 @@ export class AgentOrchestrator {
         text = (turns.content || "").trim();
         if (!text) throw new Error("Model boş açıklama döndürdü.");
         regenerate = this._regenerator({ baseUrl, modelId, settings, messages, answer: text, signal, emit });
-        addStep("Açıklama hazır", "ok", `${text.length.toLocaleString("tr-TR")} karakter`, {
+        addStep("Açıklama hazır", "ok", `${text.length.toLocaleString(locale())} karakter`, {
           kind: "explain",
         });
       } catch (err) {
@@ -3353,7 +3365,7 @@ function buildFallbackExplanation({ plan, decompiled }) {
     lines.push(`- \`${fn.label}\` — RVA ${fn.rva}`);
   }
   lines.push("", "Kodun tamamını sağ paneldeki **Kod Sepetim** sekmesinden açabilirsin.");
-  return lines.join("\n");
+  return lines.map(tr).join("\n");
 }
 
 async function readSseChatCompletion(stream, signal, onDelta) {

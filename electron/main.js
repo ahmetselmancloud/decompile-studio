@@ -1,3 +1,4 @@
+import { getLanguage, resolveLanguage, setLanguage, tr } from "../ui/lib/i18n.js";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, shell } from "electron";
 import fs from "node:fs";
 import path from "node:path";
@@ -68,6 +69,14 @@ function modelIdentityPayload() {
     modelLabel: modelDisplayName(currentSettings, discoveredName),
     modelShortLabel: modelShortName(currentSettings, 46, discoveredName),
   };
+}
+
+function applyLanguage() {
+  setLanguage(resolveLanguage(currentSettings.language, app.getLocale()));
+}
+
+function loadPage() {
+  mainWindow.loadFile(path.join(PROJECT_ROOT, "ui", "index.html"), { query: { lang: getLanguage() } });
 }
 
 function emitToUi(channel, data) {
@@ -215,15 +224,15 @@ const orchestrator = new AgentOrchestrator({
     if (!mainWindow || mainWindow.isDestroyed()) return { approved: false };
     const { response, checkboxChecked } = await dialog.showMessageBox(mainWindow, {
       type: "warning",
-      title: "Araç onayı",
-      message: `Model '${toolName}' aracını çalıştırmak istiyor.`,
+      title: tr("Araç onayı"),
+      message: tr(`Model '${toolName}' aracını çalıştırmak istiyor.`),
       detail:
-        `Bu turda hedef verisi okundu; istek o verideki bir metinden kaynaklanıyor olabilir.\n\n` +
+        `${tr("Bu turda hedef verisi okundu; istek o verideki bir metinden kaynaklanıyor olabilir.")}\n\n` +
         revealInvisible(JSON.stringify(args, null, 2)).slice(0, 1500),
-      buttons: ["Reddet", "İzin ver"],
+      buttons: [tr("Reddet"), tr("İzin ver")],
       defaultId: 0,
       cancelId: 0,
-      ...(canRemember ? { checkboxLabel: "Bu aracı bu tur boyunca yeniden sorma" } : {}),
+      ...(canRemember ? { checkboxLabel: tr("Bu aracı bu tur boyunca yeniden sorma") } : {}),
     });
     return { approved: response === 1, remember: checkboxChecked };
   },
@@ -446,7 +455,7 @@ function createWindow() {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
   });
 
-  mainWindow.loadFile(path.join(PROJECT_ROOT, "ui", "index.html"));
+  loadPage();
 }
 
 // Windows görev çubuğu ve kısayol ikon eşleştirmesi için sabit AppUserModelId.
@@ -475,22 +484,25 @@ app.whenReady().then(() => {
   } catch (err) {
     console.error("[KALICILIK] Son proje yüklenemedi:", err);
   }
+  applyLanguage();
   const assetRoots = { workspaceDir: WORKSPACE_DIR, uiAssetsDir: path.join(PROJECT_ROOT, "ui", "assets") };
   protocol.handle(ASSET_SCHEME, (request) => serveAsset(request.url, assetRoots));
   createWindow();
   const core = locateReaCore();
   if (core.error) {
-    dialog.showMessageBox(mainWindow, { type: "error", title: "Analiz çekirdeği kullanılamıyor", message: core.error });
+    dialog.showMessageBox(mainWindow, { type: "error", title: tr("Analiz çekirdeği kullanılamıyor"), message: tr(core.error) });
   }
   const { recovery } = studioSession.store;
   if (recovery) {
     dialog.showMessageBox(mainWindow, {
       type: "warning",
-      title: "Proje dosyası hasarlıydı",
-      message: recovery.restoredFrom
-        ? "Proje verisi son sağlam günlük yedekten geri yüklendi. Yedekten sonraki değişiklikler eksik olabilir."
-        : "Sağlam yedek bulunamadı; boş bir proje dosyası açıldı.",
-      detail: `Hasarlı dosya saklandı: ${recovery.damagedPath}`,
+      title: tr("Proje dosyası hasarlıydı"),
+      message: tr(
+        recovery.restoredFrom
+          ? "Proje verisi son sağlam günlük yedekten geri yüklendi. Yedekten sonraki değişiklikler eksik olabilir."
+          : "Sağlam yedek bulunamadı; boş bir proje dosyası açıldı.",
+      ),
+      detail: tr(`Hasarlı dosya saklandı: ${recovery.damagedPath}`),
     });
   }
 
@@ -569,6 +581,9 @@ ipcMain.handle("app:set-titlebar-theme", async (_ev, themeName = "dark") => {
 ipcMain.handle("app:save-settings", async (_ev, partial) => {
   currentSettings = saveSettings(partial);
   ensureWorkspaceDirs(currentSettings);
+  const previousLanguage = getLanguage();
+  applyLanguage();
+  if (getLanguage() !== previousLanguage && mainWindow && !mainWindow.isDestroyed()) loadPage();
   if (partial && typeof partial.uiTheme === "string") {
     applyWindowTheme(currentSettings.uiTheme);
   }
@@ -673,11 +688,11 @@ ipcMain.handle("shell:open-external", async (_ev, url) => {
 
 ipcMain.handle("dialog:pick-file", async () => {
   const res = await dialog.showOpenDialog(mainWindow, {
-    title: "İncelenecek PC Uygulaması / Oyun / APK Seç",
+    title: tr("İncelenecek PC Uygulaması / Oyun / APK Seç"),
     properties: ["openFile"],
     filters: [
-      { name: "Uygulama & Paketler", extensions: ["exe", "dll", "apk", "asar", "jar", "wasm", "js"] },
-      { name: "Tüm Dosyalar", extensions: ["*"] },
+      { name: tr("Uygulama & Paketler"), extensions: ["exe", "dll", "apk", "asar", "jar", "wasm", "js"] },
+      { name: tr("Tüm Dosyalar"), extensions: ["*"] },
     ],
   });
   return res.canceled ? null : res.filePaths[0];
@@ -685,7 +700,7 @@ ipcMain.handle("dialog:pick-file", async () => {
 
 ipcMain.handle("dialog:pick-folder", async () => {
   const res = await dialog.showOpenDialog(mainWindow, {
-    title: "Uygulama Klasörü Seç (Electron / JS / Unity)",
+    title: tr("Uygulama Klasörü Seç (Electron / JS / Unity)"),
     properties: ["openDirectory"],
   });
   return res.canceled ? null : res.filePaths[0];
@@ -1087,7 +1102,7 @@ ipcMain.handle("target:inspect-direct", async (_ev, { item }) => {
         ``,
         `// Harici sembol prototip tanımı:`,
         `extern void* ${symName.replace(/^[A-Za-z0-9_.-]+::/, "")}();`,
-      ].join("\n");
+      ].map(tr).join("\n");
 
       const artifact = codeStore.addArtifact({
         title: `${symName} (Harici DLL)`,

@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4?style=flat-square" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Electron-45-47848F?style=flat-square" alt="Electron 45" />
   <img src="https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square" alt="Node 22.13+" />
-  <img src="https://img.shields.io/badge/tests-213%20passing-3fb950?style=flat-square" alt="213 passing tests" />
+  <img src="https://img.shields.io/badge/tests-218%20passing-3fb950?style=flat-square" alt="218 passing tests" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -54,7 +54,7 @@
 
 REA Studio is a Windows desktop workbench for understanding software you are allowed to analyze. It pairs fast static analysis with an LLM agent connected to the `rea-agents` MCP server (207 tools), and keeps every claim tied to collected evidence.
 
-> **Language:** the app interface is currently in Turkish. The docs on this page are in English.
+> **Language:** the app is available in English and Turkish. It follows your system language; change it in Settings → Appearance. The English interface is not in the v1.6.0 download yet: run from source to use it.
 
 The interface is built as a calm, minimalist Windows desktop application: an integrated frameless titlebar with theme-matched window controls, collapsible Target (`Ctrl+B`) and Inspector panels, a 2-segment **Deep / Clean Room** mode switcher, a unified Engine Status popover, **3 visual themes** (*Obsidian Dark*, *Light*, *Warm Sand*) with an optional frosted transparent sidebar, and automatic external tool detection & release update checking.
 
@@ -158,7 +158,7 @@ npm run build:core   # needs Rust; builds native/rea-core
 npm start
 ```
 
-Run the test suite (213 automated tests) and build a package:
+Run the test suite (218 automated tests) and build a package:
 
 ```bash
 npm test
@@ -172,7 +172,7 @@ npm run package
 - **Agent tooling:** `rea-agents` MCP (207 tools)
 - **Analysis core:** Rust (`native/rea-core`)
 - **Storage:** SQLite + FTS5
-- **Quality:** 213 automated tests (`npm test`), 60-question ground-truth eval (`npm run eval`)
+- **Quality:** 218 automated tests (`npm test`), 60-question ground-truth eval (`npm run eval`)
 
 ## Security & Privacy
 

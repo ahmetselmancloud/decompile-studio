@@ -4,6 +4,7 @@
 // zincir düğümleriyle kurar ve hem HTML grafiği hem de kopyalanabilir Markdown
 // akışı üretir. Uydurma düğüm yoktur; veri yoksa zincir kısa kalır.
 
+import { tr } from "../ui/lib/i18n.js";
 import { extractEndpointsFromText } from "./endpointMap.js";
 
 const SERVICE_RE = /service|client|api|manager|repository|repo|gateway|proxy|dispatcher/i;
@@ -39,7 +40,7 @@ export function buildUiFlow({ artifact, dossier } = {}) {
 }
 
 export function flowToMarkdown({ root, nodes, edges } = {}) {
-  const lines = [`# UI Akışı — ${root}`, ""];
+  const lines = [tr(`# UI Akışı — ${root}`), ""];
   const byId = new Map((nodes || []).map((node) => [node.id, node]));
   const adjacency = new Map();
   for (const edge of edges || []) {

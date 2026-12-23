@@ -5,6 +5,8 @@
 // araç çıktıları, kanıt defteri kayıtları) arar. Eşleşmeyen her ifade
 // "unverified" kalır — modelin kendi cümlesi kanıt sayılmaz.
 
+import { tr } from "../ui/lib/i18n.js";
+
 const KIND_LABELS = Object.freeze({
   percent: "yüzde",
   multiplier: "çarpan",
@@ -14,7 +16,7 @@ const KIND_LABELS = Object.freeze({
 });
 
 const UNIT_WORDS =
-  /(₺|tl|try|\$|€|usd|eur|oran|vergi|indirim|fiyat|ücret|maaş|seviye|gün|saat|adet|düğme|buton|kat|puan|altın|elmas|coin|kredi|enerji|can|hasar)/iu;
+  /(₺|tl|try|\$|€|usd|eur|oran|vergi|indirim|fiyat|ücret|maaş|seviye|gün|saat|adet|düğme|buton|kat|puan|altın|elmas|coin|kredi|enerji|can|hasar|\b(?:rate|tax|discount|price|fee|level|days?|hours?|minutes?|seconds?|buttons?|times|points?|gold|credits?|energy|health|damage)\b)/iu;
 
 // Yanıtta geçen araç adları iddia değildir.
 const INTERNAL_TOOL_NAMES = new Set([
@@ -97,7 +99,7 @@ function collectPattern(regex, text, kind, toValue, { minLength = 0 } = {}) {
   for (const match of String(text).matchAll(regex)) {
     const raw = match[0].trim();
     if (!raw || raw.length < minLength) continue;
-    const valueRaw = match[1] ?? raw;
+    const valueRaw = match.slice(1).find((group) => group !== undefined) ?? raw;
     const value = toValue(valueRaw, match);
     if (!Number.isFinite(value)) continue;
     claims.push({
@@ -154,7 +156,7 @@ export function extractClaims(text, { maxClaims = 40 } = {}) {
     ),
   );
   add(
-    collectPattern(/(?:yüzde\s+(\d+(?:[.,]\d+)?))/giu, source, "percent", (raw) =>
+    collectPattern(/(?:yüzde\s+(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s+percent\b)/giu, source, "percent", (raw) =>
       parseLocalizedNumber(raw),
     ),
   );
@@ -177,7 +179,7 @@ export function extractClaims(text, { maxClaims = 40 } = {}) {
   );
   add(
     collectPattern(
-      /(?:(?:çarpan(?:ı)?|kat(?:ı)?|kata)\s*[:=]?\s*(\d+(?:[.,]\d+)?))/giu,
+      /(?:(?:çarpan(?:ı)?|kat(?:ı)?|kata|\bmultiplier(?: of)?)\s*[:=]?\s*(\d+(?:[.,]\d+)?))/giu,
       source,
       "multiplier",
       (raw) => parseLocalizedNumber(raw),
@@ -252,7 +254,7 @@ export function extractClaims(text, { maxClaims = 40 } = {}) {
   }
 
   // Düğme / sekme / ekran etiketi: yalnızca UI bağlamındaki tırnaklı adlar.
-  const uiContext = /(düğme|buton|sekme|menü|ekran|tıkla|seç|alan|kutu|panel|seçenek|başlık)/iu;
+  const uiContext = /(düğme|buton|sekme|menü|ekran|tıkla|seç|alan|kutu|panel|seçenek|başlık|\b(?:button|tab|menu|screen|click|checkbox|panel|option)\b)/iu;
   const quoted = /["'“”‘’«»]([^"'“”‘’«»\n]{2,60})["'“”‘’«»]/gu;
   for (const match of source.matchAll(quoted)) {
     const raw = match[1].trim();
@@ -387,18 +389,18 @@ export function formatClaimAudit(audit) {
   const lines = [
     "",
     "---",
-    "### Kanıt denetimi",
-    `Toplam ${audit.summary.total} ifade: **${audit.summary.verified} doğrulandı**, **${audit.summary.unverified} doğrulanamadı**.`,
+    tr("### Kanıt denetimi"),
+    tr(`Toplam ${audit.summary.total} ifade: **${audit.summary.verified} doğrulandı**, **${audit.summary.unverified} doğrulanamadı**.`),
   ];
   if (unverified.length > 0) {
-    lines.push("", "**Kaynakta bulunamadı — doğrulanamadı:**");
+    lines.push("", tr("**Kaynakta bulunamadı — doğrulanamadı:**"));
     for (const claim of unverified.slice(0, 20)) {
-      lines.push(`- \`${claim.raw}\` — ${KIND_LABELS[claim.kind] || claim.kind}`);
+      lines.push(`- \`${claim.raw}\` — ${tr(KIND_LABELS[claim.kind] || claim.kind)}`);
     }
     if (unverified.length > 20) {
-      lines.push(`- … ve ${unverified.length - 20} ifade daha.`);
+      lines.push(tr(`- … ve ${unverified.length - 20} ifade daha.`));
     }
-    lines.push("", "_Bu ifadeler kanıt defterindeki kaynaklarla eşleşmedi; kesin bilgi olarak kullanılmamalıdır._");
+    lines.push("", tr("_Bu ifadeler kanıt defterindeki kaynaklarla eşleşmedi; kesin bilgi olarak kullanılmamalıdır._"));
   }
   return lines.join("\n");
 }

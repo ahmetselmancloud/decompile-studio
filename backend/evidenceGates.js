@@ -1,10 +1,11 @@
 // backend/evidenceGates.js — 5 deterministik (LLM'siz) kanıt kapısı.
+import { tr } from "../ui/lib/i18n.js";
 import { auditTextClaims } from "./claimVerifier.js";
 
 const FENCE_RE = /```(?:[\w+#.-]*[ \t]*\r?\n)?([\s\S]*?)```/g;
 const ADDR_RE = /\b(?:0x|sub_)([0-9a-f]{4,16})\b/gi;
 const NEGATION_RE =
-  /(?:hiçbir yerde|bulunmuyor|mevcut değil|yoktur|kullanılmıyor|içermiyor|does not exist|not found anywhere|never called)/giu;
+  /(?:hiçbir yerde|bulunmuyor|mevcut değil|yoktur|kullanılmıyor|içermiyor|(?:does not|do not|doesn't|don't) (?:exist|contain)|not (?:found|present|used) anywhere|(?:is|are) (?:not present|never used|never called)|never called|has no callers|there (?:is|are) no (?!need|doubt|way|guarantee))/giu;
 const LIMITS = [
   "packed_low_coverage",
   "strings_scan_capped",
@@ -50,6 +51,8 @@ export function checkExistenceGate({ text = "", corpus = [], indexStore = null, 
   const known = new Set();
   for (const doc of toDocs(corpus)) {
     for (const m of doc.matchAll(ADDR_RE)) known.add(BigInt(`0x${m[1]}`));
+    // Disassembly sabitleri MASM biçiminde yazılır: 80078071h.
+    for (const m of doc.matchAll(/\b([0-9][0-9a-f]{0,16})h\b/gi)) known.add(BigInt(`0x${m[1]}`));
   }
   const refs = new Map();
   for (const m of String(text).matchAll(ADDR_RE)) refs.set(m[0].toLowerCase(), BigInt(`0x${m[1]}`));
@@ -235,19 +238,19 @@ export function formatFiveGateReport(report) {
   const { existence, quote, edge, number, coverage } = report.gates;
   if (report.passed) {
     const checked = [existence, quote, edge, number, coverage].reduce((sum, g) => sum + (g.total || 0), 0);
-    return checked ? "✅ **5 Kanıt Kapısı:** denetlenen adres, alıntı, kenar, sayı ve kapsamda uyarı yok." : "";
+    return checked ? tr("✅ **5 Kanıt Kapısı:** denetlenen adres, alıntı, kenar, sayı ve kapsamda uyarı yok.") : "";
   }
-  const lines = [`⚠️ **${report.summary}**`];
+  const lines = [`⚠️ **${tr(report.summary)}**`];
   const add = (label, items) => {
     if (!items.length) return;
     const shown = items.slice(0, 5).map((s) => String(s).replaceAll("`", "'")).join(" | ");
-    lines.push(`- **${label}:** ${shown}${items.length > 5 ? ` (+${items.length - 5})` : ""}`);
+    lines.push(`- **${tr(label)}:** ${shown}${items.length > 5 ? ` (+${items.length - 5})` : ""}`);
   };
   add("Doğrulanamayan adres", existence.unverified);
   add("Doğrulanamayan alıntı", quote.unverified);
   add("Doğrulanamayan çağrı kenarı", edge.unverified);
-  if (number.warnings) lines.push(`- **Doğrulanamayan sayı/ifade:** ${number.warnings}`);
-  if (coverage.blocked) lines.push(`- **Kapsam engeli:** ${coverage.message} (${coverage.reasons.join(", ")})`);
+  if (number.warnings) lines.push(`- **${tr("Doğrulanamayan sayı/ifade")}:** ${number.warnings}`);
+  if (coverage.blocked) lines.push(`- **${tr("Kapsam engeli")}:** ${tr(coverage.message)} (${coverage.reasons.join(", ")})`);
   return lines.join("\n");
 }
 

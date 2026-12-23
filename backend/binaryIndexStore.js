@@ -1,6 +1,7 @@
 // REA Studio — index.db: hedefe özel, silinince yeniden üretilen binary indeksi.
 // SQLite WAL + dış içerikli FTS5 trigram (detail=none). Decompile sonuçları ayrı cache.db dosyasındadır.
 
+import { locale } from "../ui/lib/i18n.js";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -793,7 +794,7 @@ export class BinaryIndexStore {
       limitations: m.limitations,
       stages,
       l2Stats,
-      summaryText: `${stageLabel}${packPart} · ${num(m.functionCount).toLocaleString("tr-TR")} fn${pctPart}`,
+      summaryText: `${stageLabel}${packPart} · ${num(m.functionCount).toLocaleString(locale())} fn${pctPart}`,
     };
   }
 

@@ -7,7 +7,7 @@
 
 ## Komutlar
 - Başlat (dev): `npm start`
-- Test (213 otomatik test; önce `npm run build:core`): `npm test` · Rust: `cargo test --manifest-path native/rea-core/Cargo.toml`
+- Test (218 otomatik test; önce `npm run build:core`): `npm test` · Rust: `cargo test --manifest-path native/rea-core/Cargo.toml`
 - Doğruluk ölçümü (60 soru, `objdump` gerekir): `npm run eval` · Performans: `node scripts/scale-benchmark.mjs`
 - İkon üret (tek kaynak `build/icon-master.png` → PNG/ICO/UI/Docs): `npm run icon`
 - Paketle: `npm run package` → `release/REA Studio-win32-x64/REA Studio.exe`
@@ -16,6 +16,7 @@
 ## Tasarım ve Kod Kuralları
 - **Görsel Dil:** Mat obsidyen / Antigravity minimalist masaüstü tasarımı; 3 tema (`dark`, `light`, `warm`) + saydam kenar çubuğu; entegre pencere başlık çubuğu (`titleBarStyle: "hidden"` + `titleBarOverlay`). Cırtlak amber/neon AI-slop yasak.
 - **Tek Kaynaklı Logo:** Seçili **Architectural R** logosu `build/icon-master.png` üzerinden tek hatla `build/icon.ico`, `ui/assets/app-icon.png`, `ui/assets/app-icon.ico` ve `docs/assets/logo.png` olarak üretilir.
+- **Dil (TR/EN):** Kaynak metin Türkçedir; ekrana çıkan her yeni metnin karşılığı `ui/lib/en.js` sözlüğüne eklenir (değişkenler `{0}`, `{1}`). Ekran çevirisi otomatiktir; backend'de diyalog ve yanıt metinleri `tr()` ile sarılır. Eksik çeviriyi `npm test` yakalar.
 - **Test Sözleşmesi:** `scripts/studio-tests.mjs` içindeki DOM ID ve IPC sözleşmeleri korunur; yeni değişiklik sonrası `node --check` + `npm test` zorunludur.
 - **Kullanıcı Süreçleri:** Kullanıcının açık `llama-server` / Strata süreçleri zorla kapatılmaz.
 

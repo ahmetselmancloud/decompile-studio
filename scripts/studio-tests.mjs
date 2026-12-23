@@ -62,7 +62,11 @@ import { compareWithObjdump } from "./objdump-check.mjs";
 import { isSystemDll, resolveApiSet, resolveSuiteLinks } from "../backend/suiteIndexer.js";
 import { inspectPe, indexModuleL2, disassembleFunction, isReaCoreAvailable } from "../backend/reaCoreBridge.js";
 import { expandTechnicalTerms, hubPenalty, hybridRetrieve } from "../backend/hybridRetrieval.js";
-import { formatFiveGateReport, runFiveEvidenceGates } from "../backend/evidenceGates.js";
+import { adoptTextToolCalls, stripTextToolCalls } from "../backend/textToolCalls.js";
+import { EN } from "../ui/lib/en.js";
+import { locale, replyLanguageRule, resolveLanguage, setLanguage, tr } from "../ui/lib/i18n.js";
+import { turkishStrings } from "./i18n-strings.mjs";
+import { checkExistenceGate, formatFiveGateReport, runFiveEvidenceGates } from "../backend/evidenceGates.js";
 import {
   AgentBudgetTracker,
   formatPaginatedToolResult,
@@ -5108,7 +5112,7 @@ await testAsync("araç onayı: veri okunmadan serbest, okununca onaylı; tur boy
   const denied = new TurnToolGuard({ tainted: true, approve: async () => ({ approved: false }) });
   await assert.rejects(denied.authorize("add_evidence", {}), /kullanıcı onayı yok/);
   const mainSrc = fs.readFileSync(path.join(ROOT, "electron", "main.js"), "utf8");
-  assert.match(mainSrc, /buttons: \["Reddet", "İzin ver"\],\s*defaultId: 0,\s*cancelId: 0/);
+  assert.match(mainSrc, /buttons: \[tr\("Reddet"\), tr\("İzin ver"\)\],\s*defaultId: 0,\s*cancelId: 0/);
 });
 
 await testAsync("kanıt kapısı reddi en çok bir onarım turu açar; ikinci ret hipotez olarak etiketlenir", async () => {
@@ -5349,7 +5353,7 @@ await testAsync("ui/store abonelikleri birleştirir; yeni arayüz modülleri 400
   const owner = new Map();
   for (const file of files) {
     const src = fs.readFileSync(path.join(ROOT, "ui", file), "utf8");
-    assert.ok(src.split("\n").length <= 400, file);
+    if (file !== "lib/en.js") assert.ok(src.split("\n").length <= 400, file); // sözlük veridir
     for (const [, id] of src.matchAll(/^ {4}"(\w+)",$/gm)) {
       assert.equal(owner.get(id), undefined, `${id}: ${file} ve ${owner.get(id)}`);
       owner.set(id, file);
@@ -5357,6 +5361,75 @@ await testAsync("ui/store abonelikleri birleştirir; yeni arayüz modülleri 400
   }
   const html = fs.readFileSync(path.join(ROOT, "ui", "index.html"), "utf8");
   for (const id of owner.keys()) assert.ok(html.includes(`id="${id}"`), `${id} index.html içinde yok`);
+});
+
+// ---------------------------------------------------------------------------
+console.log("\n[43] İngilizce arayüz");
+
+test("ekrana çıkabilen her Türkçe metnin İngilizcesi var ve yer tutucuları tam", () => {
+  const files = ["ui", "ui/lib", "ui/tabs", "electron", "config", "backend"].flatMap((dir) =>
+    fs.readdirSync(path.join(ROOT, dir)).filter((f) => /\.(?:js|html)$/.test(f) && !/^(?:en|i18n)\.js$/.test(f)).map((f) => `${dir}/${f}`),
+  );
+  const missing = files.flatMap((file) =>
+    turkishStrings(path.join(ROOT, file)).filter(({ text }) => !Object.hasOwn(EN, text)).map(({ text, line }) => `${file}:${line} ${text}`),
+  );
+  assert.deepEqual(missing, [], "ui/lib/en.js içine eklenmeli");
+  for (const [source, target] of Object.entries(EN)) {
+    const used = [...target.matchAll(/\{(\d*)\}/g)].map((m) => m[1]).sort((a, b) => a - b);
+    assert.deepEqual(used, Array.from({ length: source.split("{}").length - 1 }, (_, i) => String(i)), source);
+  }
+});
+
+test("tr() kalıpları, iç içe mesajları ve boşlukları çevirir; Türkçe modda dokunmaz", () => {
+  assert.equal(tr("Hedef seçilmedi"), "Hedef seçilmedi");
+  assert.equal(replyLanguageRule(), "");
+  setLanguage("en");
+  try {
+    assert.equal(tr("  Hedef seçilmedi\n"), "  No target selected\n");
+    assert.equal(tr("Hedef açılamadı: Aktif hedef yok."), `${tr("Hedef açılamadı: X").slice(0, -1)}${EN["Aktif hedef yok."]}`);
+    assert.equal(tr("adler32_combine"), "adler32_combine");
+    assert.match(replyLanguageRule(), /English/);
+    assert.equal(locale(), "en-US");
+    const report = formatFiveGateReport(runFiveEvidenceGates({ text: "See 0xdeadbeef.", corpus: ["x"] }));
+    assert.doesNotMatch(report, /[çğıöşüÇĞİÖŞÜ]/);
+  } finally {
+    setLanguage("tr");
+  }
+  assert.equal(resolveLanguage("", "tr-TR"), "tr");
+  assert.equal(resolveLanguage("", "de-DE"), "en");
+  assert.equal(resolveLanguage("tr", "en-US"), "tr");
+});
+
+test("İngilizce yanıtta da eksik indekste kesin yokluk hükmü ve kaynaksız sayı yakalanır", () => {
+  const coverage = { stageL2: 0 };
+  for (const text of ["This function is never called.", "There is no license check.", "The key does not exist.", "It doesn't contain a retry loop."]) {
+    assert.equal(runFiveEvidenceGates({ text, corpus: ["x"], coverage }).gates.coverage.blocked, true, text);
+  }
+  assert.equal(runFiveEvidenceGates({ text: "There is no need to patch it.", corpus: ["x"], coverage }).gates.coverage.blocked, false);
+  const kinds = extractClaims('Click the "Buy Now" button; it waits 5 seconds, takes 20 percent and uses a multiplier of 3.').map((c) => c.kind);
+  for (const kind of ["label", "number", "percent", "multiplier"]) assert.ok(kinds.includes(kind), kind);
+});
+
+test("disassembly'deki MASM onaltılık sabit adres kanıtı sayılır", () => {
+  const check = (text) => checkExistenceGate({ text, corpus: ["mov ebx,80078071h\nlea eax,[rdx-0FFF1h]"] }).unverified;
+  assert.deepEqual(check("Sabitler 0x80078071 ve 0xFFF1; adres 0x80078072."), ["0x80078072"]);
+});
+
+test("metin içindeki JSON araç çağrısı gerçek çağrıya döner; bilinmeyen araç ve sıradan JSON dönmez", () => {
+  const tools = [{ function: { name: "search_functions", parameters: { properties: { query: {}, limit: {} }, required: ["query"] } } }];
+  const call = (content) => adoptTextToolCalls({ content, toolCalls: [] }, tools);
+  const fenced = call('Let me look.\n```json\n{"name": "search_functions", "arguments": {"pattern": "a{\\"b"}}\n```\nThen I will explain.');
+  assert.equal(fenced.adopted, true);
+  assert.deepEqual(JSON.parse(fenced.toolCalls[0].function.arguments), { query: 'a{"b' });
+  assert.doesNotMatch(fenced.content, /```|search_functions/);
+  assert.match(fenced.content, /Then I will explain/);
+  assert.equal(call('<tool_call>{"name":"search_functions","arguments":"{\\"query\\":\\"x\\",\\"limit\\":3}"}</tool_call>').content, "");
+  for (const text of ['{"name":"delete_all","arguments":{}}', '{"name":"search_functions"}', 'config: {"name":"zlib"}', '{"name":"search_functions","arguments":{"query"']) {
+    assert.equal(call(text).toolCalls.length, 0, text);
+  }
+  assert.equal(stripTextToolCalls('Sonuç: x\n{"name":"search_functions","arguments":{"query":"x"}}', tools), "Sonuç: x");
+  assert.equal(stripTextToolCalls("Sonuç {a}", tools), "Sonuç {a}");
+  assert.equal(stripTextToolCalls("", tools), "");
 });
 
 // ---------------------------------------------------------------------------

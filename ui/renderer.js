@@ -1,4 +1,5 @@
 import { escapeHtml, assetUrl, renderMarkdown } from "./lib/html.js";
+import { locale, setLanguage, startPageTranslation, tr } from "./lib/i18n.js";
 import { api, revealExport } from "./lib/ipc.js";
 import { CLAIM_STATUS_LABELS, EVIDENCE_KIND_LABELS, formatEvidenceDate } from "./lib/labels.js";
 import {
@@ -14,6 +15,9 @@ import { initConflictsTab } from "./tabs/conflicts.js";
 import { initObservationsTab } from "./tabs/observations.js";
 import { initQuestionsTab } from "./tabs/questions.js";
 import { initTimelineTab } from "./tabs/timeline.js";
+
+setLanguage(new URLSearchParams(location.search).get("lang"));
+startPageTranslation();
 
 const TASK_MODE_KEY = "rea.taskMode";
 
@@ -187,7 +191,7 @@ const els = {
 
 function appendLog(line) {
   const pre = els.logOutput;
-  pre.textContent += (pre.textContent ? "\n" : "") + line;
+  pre.textContent += (pre.textContent ? "\n" : "") + tr(line);
   if (pre.textContent.length > 40_000) {
     pre.textContent = pre.textContent.slice(-30_000);
   }
@@ -448,7 +452,7 @@ async function renderExplorerItems({ more = false } = {}) {
     label.textContent = "Daha fazla göster";
     const count = document.createElement("span");
     count.className = "explorer-more-count";
-    count.textContent = `${shown.length.toLocaleString("tr-TR")} / ${totalCount.toLocaleString("tr-TR")}`;
+    count.textContent = `${shown.length.toLocaleString(locale())} / ${totalCount.toLocaleString(locale())}`;
     moreBtn.appendChild(label);
     moreBtn.appendChild(count);
     moreBtn.addEventListener("click", () => renderExplorerItems({ more: true }));
@@ -456,7 +460,7 @@ async function renderExplorerItems({ more = false } = {}) {
   } else if (totalCount > EXPLORER_PAGE) {
     const end = document.createElement("div");
     end.className = "explorer-end";
-    end.textContent = `${totalCount.toLocaleString("tr-TR")} öğenin tamamı gösteriliyor`;
+    end.textContent = `${totalCount.toLocaleString(locale())} öğenin tamamı gösteriliyor`;
     frag.appendChild(end);
   }
 
@@ -1442,7 +1446,7 @@ function scheduleAssistantRender() {
 
 async function sendChatMessage(customPrompt = null, { forceChat = false } = {}) {
   if (state.isGenerating) return;
-  const text = (customPrompt ?? els.chatInput.value).trim();
+  const text = (customPrompt == null ? els.chatInput.value : tr(customPrompt)).trim();
   if (!text) return;
 
   const useTaskMode = Boolean(state.taskMode) && !forceChat;
@@ -1473,9 +1477,8 @@ async function sendChatMessage(customPrompt = null, { forceChat = false } = {}) 
     });
     if (res.ok) {
       chatOutcome = "done";
-      if (!activeAssistantMsg.rawText && res.text) {
-        activeAssistantMsg.rawText = res.text;
-      }
+      // Son akış olayları yanıttan sonra gelebilir; kaydedilen metin esastır (kanıt denetimi kaybolmasın).
+      if (res.text) activeAssistantMsg.rawText = res.text;
       if (res.evidence) activeAssistantMsg.evidence = res.evidence;
       state.chatHistory.push({ role: "user", content: text });
       state.chatHistory.push({ role: "assistant", content: res.text || activeAssistantMsg.rawText });
@@ -2097,7 +2100,7 @@ els.btnExplainSelected.addEventListener("click", () => {
   if (!item) return;
   const snippet = item.code.slice(0, 8000);
   sendChatMessage(
-    `Şu çıkarılan kodu (${item.title}) adım adım anlat, önemli mantığını ve nasıl çalıştığını açıkla:\n\n\`\`\`${item.language}\n${snippet}\n\`\`\``,
+    `${tr(`Şu çıkarılan kodu (${item.title}) adım adım anlat, önemli mantığını ve nasıl çalıştığını açıkla:`)}\n\n\`\`\`${item.language}\n${snippet}\n\`\`\``,
     { forceChat: true },
   );
 });
@@ -2528,6 +2531,10 @@ els.btnSettings.addEventListener("click", () => {
     els.setExplainerContext,
     s.profiles?.explainer?.contextSize ?? s.contextSize ?? 24576,
   );
+  const languageSelect = document.getElementById("setLanguage");
+  languageSelect.value = s.language || "";
+  // Dil değişince sayfa yeniden yüklenir; süren yanıt kaybolmasın.
+  languageSelect.disabled = state.isGenerating;
   syncEngineModeFields();
   els.settingsModal.classList.remove("hidden");
   if (els.setEngineMode.value === "cli") {
@@ -2543,6 +2550,7 @@ els.btnSaveSettings.addEventListener("click", async () => {
   const appearance = window.getAppearanceSettings ? window.getAppearanceSettings() : {};
   const updated = await api.saveSettings({
     engineMode: els.setEngineMode.value,
+    ...(state.isGenerating ? {} : { language: document.getElementById("setLanguage").value }),
     ...(appearance.uiTheme ? { uiTheme: appearance.uiTheme } : {}),
     ...(typeof appearance.transparentSidebar === "boolean"
       ? { transparentSidebar: appearance.transparentSidebar }
@@ -3714,7 +3722,7 @@ refreshInvestigationPlan();
   };
   observe("#planProgressText", () => {
     const text = ($("#planProgressText")?.textContent || "").trim();
-    const empty = !text || /^plan yok$/i.test(text);
+    const empty = !text || /^(?:plan yok|no plan)/i.test(text);
     const mini = $("#planMiniText");
     if (mini) mini.textContent = text;
     $("#planMiniBar")?.classList.toggle("hidden", empty);
@@ -3726,7 +3734,7 @@ refreshInvestigationPlan();
   });
   observe("#activeTargetName", () => {
     const txt = ($("#activeTargetName")?.textContent || "").trim();
-    const empty = !txt || /hedef seçilmedi/i.test(txt);
+    const empty = !txt || /hedef seçilmedi|no target selected/i.test(txt);
     const crumb = $("#topbarTargetCrumb");
     if (crumb) {
       crumb.textContent = empty ? "" : txt;

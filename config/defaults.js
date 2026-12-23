@@ -179,6 +179,7 @@ export function detectEnvironmentDefaults() {
     engineMode: "embedded", // "embedded" | "external" | "cli"
     analysisMode: "deep", // "deep" | "clean-room"
     decompileCacheMaxMb: 2048, // cache.db tavanı; aşılınca en eski kullanılanlar silinir
+    language: "", // "" (sistem dili) | "tr" | "en"
     uiTheme: "dark", // "dark" | "light" | "warm"
     transparentSidebar: false,
     externalProviderPreset: "custom",
