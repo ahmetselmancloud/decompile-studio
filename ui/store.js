@@ -17,13 +17,14 @@ export const state = {
   observationRows: [],
   questions: [],
   conflicts: [],
-  explorerShown: 250,
   taskMode: true,
   codeListLimit: 100,
   threads: [],
   activeThreadId: null,
   lastActivitySummary: "",
-  currentAddress: null,
+  currentAddress: null, // RVA; tüm adres görünümlerinin tek kaynağı
+  currentInfo: null, // adresin fonksiyonu: ad, notlar, öneriler
+  viewerItem: null, // doluysa ekranda adresin kodu değil, bu kayıt var
   appVersion: "",
   modelLabel: "Yerel Model",
   modelShortLabel: "Yerel Model",

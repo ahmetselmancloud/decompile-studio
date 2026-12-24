@@ -28,6 +28,13 @@ contextBridge.exposeInMainWorld("reaStudio", {
   runDeepGhidra: () => ipcRenderer.invoke("target:run-ghidra"),
   queryTargetItems: (payload) => ipcRenderer.invoke("target:query-items", payload),
 
+  // Adres bazlı görünümler
+  workbench: (method, args) => ipcRenderer.invoke("workbench:call", { method, args }),
+  exportNotes: (format) => ipcRenderer.invoke("workbench:export-notes", { format }),
+  importNotes: () => ipcRenderer.invoke("workbench:import-notes"),
+  getPrivacy: () => ipcRenderer.invoke("privacy:get"),
+  setLocalOnly: (value) => ipcRenderer.invoke("privacy:set-local-only", value),
+
   // Rebuild (Study -> Spec -> Build)
   generateRebuildSpec: (payload) => ipcRenderer.invoke("rebuild:generate-spec", payload),
   startRebuild: (payload) => ipcRenderer.invoke("rebuild:start", payload),
@@ -119,6 +126,7 @@ contextBridge.exposeInMainWorld("reaStudio", {
       "log:line",
       "target:progress",
       "target:coverage",
+      "annotations:changed",
       "agent:event",
       "code:updated",
       "session:updated",

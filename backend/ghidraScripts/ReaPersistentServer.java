@@ -2,12 +2,16 @@
 // stdin : {"id":1,"rvas":["0x1000"],"force":false}, one JSON object per line; end of input stops the script.
 // stdout: lines starting with "@@REA " followed by one JSON object: {"ready":true}, one per function, then {"id":1,"done":true}.
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import ghidra.app.cmd.disassemble.DisassembleCommand;
 import ghidra.app.cmd.function.CreateFunctionCmd;
+import ghidra.app.decompiler.ClangLine;
+import ghidra.app.decompiler.ClangToken;
 import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileResults;
+import ghidra.app.decompiler.component.DecompilerUtils;
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressSet;
@@ -108,11 +112,47 @@ public class ReaPersistentServer extends GhidraScript {
             item.addProperty("status", "ok");
             item.addProperty("imageBaseHex", Long.toHexString(currentProgram.getImageBase().getOffset()));
             item.addProperty("body", String.valueOf(fn.getBody()));
-            item.addProperty("rawC", res.getDecompiledFunction().getC().strip());
+            String rawC = res.getDecompiledFunction().getC().strip();
+            item.addProperty("rawC", rawC);
+            item.add("lineMap", lineMap(res, rawC));
         } else {
             boolean timedOut = res != null && res.isTimedOut();
             fail(item, timedOut ? "timeout" : "decompile_error", res == null ? "bilinmiyor" : String.valueOf(res.getErrorMessage()));
         }
+    }
+
+    /** [line in rawC (0-based), lowest RVA, highest RVA] for every C line that has machine code behind it. */
+    private JsonArray lineMap(DecompileResults res, String rawC) {
+        JsonArray map = new JsonArray();
+        if (res.getCCodeMarkup() == null) return map;
+        long base = currentProgram.getImageBase().getOffset();
+        String[] text = rawC.split("\n");
+        int at = 0;
+        for (ClangLine line : DecompilerUtils.toLines(res.getCCodeMarkup())) {
+            StringBuilder joined = new StringBuilder();
+            Address min = null;
+            Address max = null;
+            for (ClangToken token : line.getAllTokens()) {
+                joined.append(token.getText());
+                Address lo = token.getMinAddress();
+                Address hi = token.getMaxAddress();
+                if (lo != null && lo.isMemoryAddress() && (min == null || lo.compareTo(min) < 0)) min = lo;
+                if (hi != null && hi.isMemoryAddress() && (max == null || hi.compareTo(max) > 0)) max = hi;
+            }
+            String wanted = joined.toString().replaceAll("\\s+", "");
+            if (wanted.isEmpty()) continue;
+            int found = at;
+            while (found < text.length && !text[found].replaceAll("\\s+", "").equals(wanted)) found++;
+            if (found == text.length) continue;
+            at = found + 1;
+            if (min == null || max == null) continue;
+            JsonArray row = new JsonArray();
+            row.add(found);
+            row.add(min.getOffset() - base);
+            row.add(max.getOffset() - base);
+            map.add(row);
+        }
+        return map;
     }
 
     /** Turns jumps out of the body into calls and gives every call target a stub function. */

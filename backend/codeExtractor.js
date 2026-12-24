@@ -175,6 +175,15 @@ export class CodeEvidenceStore {
     return entry;
   }
 
+  /** Kaydı yerinde değiştirir (fonksiyon yeniden adlandırıldığında başlık ve kod birlikte yenilenir). */
+  updateArtifact(itemId, { title, source, code, language, meta = {} }) {
+    const item = this.items.find((i) => i.id === itemId);
+    if (!item) return null;
+    Object.assign(item, { title, source, code, language, key: `${source}::${title}`, meta: { ...item.meta, ...meta }, updatedAt: new Date().toISOString() });
+    this._notify();
+    return item;
+  }
+
   toggleBasket(itemId) {
     const idx = this.basket.indexOf(itemId);
     if (idx >= 0) {

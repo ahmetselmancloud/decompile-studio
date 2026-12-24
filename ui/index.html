@@ -156,7 +156,7 @@
           </div>
           <div id="targetProgress" class="progress-banner hidden"></div>
           <div id="targetWarnings" class="target-warnings hidden"></div>
-          <input id="explorerSearch" class="text-input hidden" type="text" placeholder="Dosyalarda ara…" autocomplete="off" spellcheck="false" />
+          <div class="explorer-search-row"><input id="explorerSearch" class="text-input hidden" type="text" placeholder="Dosyalarda ara…" autocomplete="off" spellcheck="false" /><span id="explorerCount" class="count"></span></div>
           <div id="explorerList" class="explorer-list"></div>
         </div>
       </aside>
@@ -247,6 +247,11 @@
         </div>
       </section>
 
+<div id="palette" class="palette hidden" role="dialog" aria-label="Git">
+        <input id="paletteInput" class="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="paletteResults" placeholder="Adres, fonksiyon, metin veya not ara…" autocomplete="off" spellcheck="false" />
+        <div id="paletteResults" class="palette-results" role="listbox"></div>
+      </div>
+
 <!-- RIGHT: Inspector -->
       <aside class="panel panel-right">
         <div class="panel-header panel-header-right">
@@ -284,9 +289,23 @@
                   <button id="btnExplainSelected" class="btn btn-primary btn-xs" type="button" disabled title="Seçili kodu modele adım adım anlattır">Açıkla</button>
                 </div>
               </div>
+              <div id="viewerNav" class="viewer-nav hidden">
+                <button id="btnNavBack" class="icon-btn" type="button" title="Geri (Alt+Sol)" aria-label="Geri">←</button>
+                <button id="btnNavForward" class="icon-btn" type="button" title="İleri (Alt+Sağ)" aria-label="İleri">→</button>
+                <div id="viewerCrumbs" class="viewer-crumbs" data-raw-text></div>
+              </div>
+              <div class="analysis-action-bar">
+                <span class="analysis-bar-label">GÖRÜNÜM</span>
+                <button id="btnToggleAsm" class="btn btn-outline btn-xs" type="button" disabled aria-pressed="false" title="Assembly görünümü (kod alanındayken Tab)">Assembly</button>
+                <button id="btnToggleHex" class="btn btn-outline btn-xs" type="button" disabled aria-pressed="false" title="Hex görünümü (H)">Hex</button>
+                <button id="btnToggleGraph" class="btn btn-outline btn-xs" type="button" disabled aria-pressed="false" title="Yerel çağrı grafiği (G)">Grafik</button>
+                <span class="analysis-bar-sep" aria-hidden="true"></span>
+                <button id="btnRename" class="btn btn-outline btn-xs" type="button" disabled title="Fonksiyonu adlandır (N veya F2)">Adlandır</button>
+                <button id="btnNote" class="btn btn-outline btn-xs" type="button" disabled title="Seçili adrese not ekle (;)">Not</button>
+              </div>
               <div class="analysis-action-bar">
                 <span class="analysis-bar-label">ANALİZ</span>
-                <button id="btnRunXref" class="btn btn-outline btn-xs" type="button" disabled title="Seçili metot/adresi kimler çağırıyor (XREF)">XREF</button>
+                <button id="btnRunXref" class="btn btn-outline btn-xs" type="button" disabled title="Seçili metot/adresi kimler çağırıyor (X)">XREF</button>
                 <button id="btnRunFlow" class="btn btn-outline btn-xs" type="button" disabled title="UI → handler → servis → ağ ucu zinciri">Akış</button>
                 <button id="btnExtractConsts" class="btn btn-outline btn-xs" type="button" disabled title="Sabit, varsayılan alan ve enum çıkarımı">Sabitler</button>
                 <span class="analysis-bar-sep" aria-hidden="true"></span>
@@ -294,8 +313,28 @@
                 <button id="btnExtractConfig" class="btn btn-outline btn-xs" type="button" title="JSON / CSV / XML yapılandırma dosyasından sayısal verileri çıkar">Config</button>
               </div>
             </div>
-            <pre class="code-viewer-pre"><code id="viewerCode" class="hljs">// İncelemek için bir kod parçası seçin...</code></pre>
+            <div id="viewerStrip" class="viewer-strip hidden"></div>
+            <div id="viewerNotice" class="viewer-notice hidden" role="status"></div>
+            <section id="graphPanel" class="graph-panel hidden">
+              <div class="graph-bar">
+                <button id="btnGraphHops" class="btn btn-outline btn-xs" type="button" title="Kaç çağrı uzağa bakılsın">1 adım</button>
+                <button id="btnGraphCfg" class="btn btn-outline btn-xs" type="button" aria-pressed="false" title="Fonksiyonun içindeki akış">Akış grafiği</button>
+                <button id="btnGraphFit" class="btn btn-outline btn-xs" type="button">Sığdır</button>
+                <span id="graphStatus" class="graph-status" role="status"></span>
+              </div>
+              <canvas id="graphCanvas" class="graph-canvas" role="img"></canvas>
+            </section>
+            <pre id="viewerCodePane" class="code-viewer-pre viewer-pane" tabindex="0"><code id="viewerCode" class="hljs">// İncelemek için bir kod parçası seçin...</code></pre>
+            <div id="viewerAsm" class="viewer-asm viewer-pane hidden" tabindex="0" data-raw-text></div>
+            <div id="viewerHex" class="viewer-hex hidden"></div>
           </div>
+          <aside id="xrefDrawer" class="xref-drawer hidden" aria-label="Çapraz referanslar">
+            <div class="xref-head">
+              <strong id="xrefTitle" data-raw-text></strong>
+              <button id="btnCloseXref" class="icon-btn" type="button" title="Kapat (Esc)" aria-label="Kapat">×</button>
+            </div>
+            <div id="xrefBody" class="xref-body"></div>
+          </aside>
         </div>
 
         <section id="analysisPanel" class="analysis-panel hidden">
@@ -798,6 +837,27 @@
             </div>
           </label>
           <p id="cacheUsage" class="form-hint"></p>
+        </div>
+
+        <div class="form-section">
+          <label class="check-inline">
+            <input id="setLocalOnly" type="checkbox" />
+            <span>Bu proje yalnızca yerel modelle çalışsın</span>
+          </label>
+          <p class="form-hint">Açıkken bu projeden hiçbir model isteği buluta gönderilmez. Kayıtta içerik değil, yalnızca zaman, sağlayıcı ve boyut tutulur.</p>
+          <details class="form-collapsible">
+            <summary>Buluta giden istekler</summary>
+            <div id="cloudAuditList" class="audit-list"></div>
+          </details>
+        </div>
+
+        <div class="form-section">
+          <h4 class="setting-title">Ad ve Notlar</h4>
+          <div class="input-row">
+            <button id="btnExportNotes" class="btn btn-outline btn-sm" type="button">JSON olarak aktar</button>
+            <button id="btnExportGhidra" class="btn btn-outline btn-sm" type="button">Ghidra betiği</button>
+            <button id="btnImportNotes" class="btn btn-outline btn-sm" type="button">İçe al</button>
+          </div>
         </div>
 
         <div class="jobs-block">

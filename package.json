@@ -1,7 +1,7 @@
 {
   "name": "decompile-studio",
   "productName": "Decompile Studio",
-  "version": "1.6.3",
+  "version": "1.7.0",
   "license": "MIT",
   "description": "Windows desktop reverse-engineering, Clean Room & Rebuild studio with 3-tier fast analysis (PE/Rizin/Ghidra), REA MCP, and local GGUF / Cloud API / CLI LLM support",
   "main": "electron/main.js",
@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "build:core": "cargo build --release --manifest-path native/rea-core/Cargo.toml --config \"build.rustflags=['--remap-path-prefix=%USERPROFILE%=~']\"",
-    "test": "node scripts/studio-tests.mjs",
+    "test": "node scripts/studio-tests.mjs && node --no-warnings --test \"scripts/tests/*.test.mjs\"",
     "eval": "node --no-warnings scripts/eval-ground-truth.mjs",
     "icon": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icon.ps1 && node scripts/build-ico.mjs",
     "package": "node scripts/package-app.mjs",

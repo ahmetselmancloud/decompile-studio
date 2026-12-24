@@ -1,0 +1,114 @@
+{
+ "js-ara-oku-yanitla": {
+  "tools": [
+   "search_files {\"query\":\"trade\"}",
+   "read_source_file {\"file_path\":\"src/trade.js\"}"
+  ],
+  "requests": 3,
+  "events": "request tool_start tool_result request tool_start code_artifact tool_result request token claim_audit answer_replace result",
+  "sha256": "b8f3d91c8367f0f0ac0d17a14525a9a8ea3573a8bc1659f84bf287c79c9e437b"
+ },
+ "js-tekrar-sigortasi": {
+  "tools": [
+   "search_files {\"query\":\"trade\"}"
+  ],
+  "requests": 3,
+  "events": "request tool_start tool_result request status request token answer_replace result",
+  "sha256": "643190116ee57fa1e3750e0cf4fcaa6e36e19ed3a2ffb23b61f46a9a1af449e7"
+ },
+ "js-arac-hatasi-engeli": {
+  "tools": [
+   "read_source_file {\"file_path\":\"yok.js\"}",
+   "read_source_file {\"file_path\":\"yok2.js\"}"
+  ],
+  "requests": 4,
+  "events": "request tool_start tool_result request tool_start tool_result request status request token answer_replace result",
+  "sha256": "6182b824386f7b0dfa8f0781b5618820629cbee9cf899374b6ab4e2a454d6bde"
+ },
+ "js-plan-durtmesi": {
+  "tools": [
+   "search_files {\"query\":\"ui\"}"
+  ],
+  "requests": 3,
+  "events": "request token status token request tool_start tool_result request token result",
+  "sha256": "002184bf3287b6432b064758126f70a2250fc39669b73172ee67cc82079e1498"
+ },
+ "js-metin-arac-cagrisi": {
+  "tools": [
+   "search_files {\"query\":\"trade\"}"
+  ],
+  "requests": 3,
+  "events": "request token status token request tool_start tool_result request token result",
+  "sha256": "f050fb8499f2dbcc96efe2377e162cf8921e9d14b3854049c25e528a0efd11e5"
+ },
+ "native-ara-xref-kod": {
+  "tools": [
+   "hybrid_search {\"query\":\"upload\"}",
+   "get_xrefs {\"address\":\"0x1000\"}",
+   "search_functions {\"pattern\":\"upload\"}",
+   "decompile_function {\"procedure\":\"0x1000\"}"
+  ],
+  "requests": 4,
+  "events": "request tool_start tool_result request tool_start tool_result tool_start tool_result request tool_start tool_result request token claim_audit answer_replace result",
+  "sha256": "b5614a1010292ed61febc042324b6f2e631e80ea97e180a5f844186a65d62842"
+ },
+ "native-uydurma-onarimi": {
+  "tools": [
+   "get_xrefs {\"address\":\"0x1000\"}"
+  ],
+  "requests": 3,
+  "events": "request tool_start tool_result request token status request answer_replace result",
+  "sha256": "1cbdcf822d75051c555b812561f99316fe0ba7b1fcd7bc6f5b05e454d225d1ce"
+ },
+ "native-hipotez-etiketi": {
+  "tools": [
+   "get_xrefs {\"address\":\"0x1000\"}"
+  ],
+  "requests": 3,
+  "events": "request tool_start tool_result request token status request answer_replace answer_replace result",
+  "sha256": "341684ff64585b4f4721ab2abf0cd7f4bfb68c88455044e41469db131f670c29"
+ },
+ "native-clean-room": {
+  "tools": [
+   "decompile_function {\"procedure\":\"0x1000\"}"
+  ],
+  "requests": 2,
+  "events": "request tool_start tool_result request token result",
+  "sha256": "1b3ffd9a79722b9fd571f8252ca3a2db5e2668e8e2cf4f96d3fbda49f3cc6781"
+ },
+ "android-sinif-kod": {
+  "tools": [
+   "search_classes {\"query\":\"offer\"}",
+   "inspect_class {\"class_name\":\"com.acme.game.OfferManager\"}",
+   "decompile_method {\"class_name\":\"com.acme.game.OfferManager\",\"method_name\":\"send\"}",
+   "read_manifest {}"
+  ],
+  "requests": 5,
+  "events": "request tool_start memory tool_result request tool_start memory tool_result request tool_start code_artifact memory tool_result request tool_start code_artifact tool_result request token claim_audit answer_replace result",
+  "sha256": "9d69747235aac54504e40378976427486e451ac50491d504eb002a25bf14ad08"
+ },
+ "il2cpp-gorev-modu": {
+  "tools": [],
+  "requests": 1,
+  "events": "task_start task_step task_step task_step code_artifact task_step task_step task_step code_artifact task_step task_step task_step request token task_step claim_audit answer_replace task_end result",
+  "sha256": "6381b85d2a2bc211ab3c19535a493c4bc02ef60ef4d31b0b396f5107f95987c2"
+ },
+ "arastirma-turu": {
+  "tools": [
+   "search_evidence {\"query\":\"vergi\"}"
+  ],
+  "requests": 2,
+  "events": "research_start request tool_start tool_result request token claim_audit answer_replace result",
+  "sha256": "16c6d8fbdaa50266fae71dc1309bb579a001382129f519f2c0dcd7cb1952bb4c"
+ },
+ "derin-mod-butce-ozeti": {
+  "tools": [
+   "search_files {\"query\":\"a\"}",
+   "search_files {\"query\":\"trade\"}",
+   "read_source_file {\"file_path\":\"src/trade.js\"}"
+  ],
+  "requests": 4,
+  "events": "request tool_start tool_result request tool_start tool_result request tool_start code_artifact tool_result status request token answer_replace claim_audit answer_replace result",
+  "sha256": "61e6ea7e2661a481ea457925fe5a68a8cf3ddd1e99320ad2d81e2a902c21e9ea"
+ }
+}

@@ -34,6 +34,8 @@ import { adaptAnnotation, adaptOcrResult, adaptWebSource } from "../backend/evid
 import { detectAntiTamperSignals } from "../backend/antiTamper.js";
 import { CodeEvidenceStore } from "../backend/codeExtractor.js";
 import { AgentOrchestrator } from "../backend/agentOrchestrator.js";
+import { CloudAudit, guardCloudCall } from "../backend/agent/router.js";
+import { Workbench, WORKBENCH_METHODS } from "../backend/workbench.js";
 import { StudioSession } from "../backend/sessionPersistence.js";
 import { createResearchToolExecutor, getResearchToolDefs } from "../backend/researchMode.js";
 import { runHealthCheck } from "../backend/healthCheck.js";
@@ -113,6 +115,9 @@ const targetSession = new TargetSession(
     onCoverage: (target) => {
       const { path: targetPath, coverage, limitations } = target;
       emitToUi("target:coverage", { path: targetPath, coverage, limitations });
+      const { moved, conflicts } = workbench.relocate();
+      if (moved) emitToUi("log:line", `[NOTLAR] Önceki sürümden ${moved} ad ve not taşındı.`);
+      if (conflicts) emitToUi("log:line", `[NOTLAR] ${conflicts} ad veya not birden fazla fonksiyona uyduğu ya da adresi dolu olduğu için taşınmadı.`);
       emitToUi("log:line", `[İNDEKS] ${target.displayName}: ${coverage.summaryText}`);
     },
   },
@@ -120,6 +125,24 @@ const targetSession = new TargetSession(
 
 const codeStore = new CodeEvidenceStore();
 const studioSession = new StudioSession({ codeStore });
+const workbench = new Workbench({
+  targetSession,
+  annotations: studioSession.store.annotations,
+  appState: studioSession.store,
+  codeStore,
+  getSettings: () => currentSettings,
+  onProgress: (msg) => emitToUi("target:progress", msg),
+  onChange: () => emitToUi("annotations:changed", null),
+});
+
+// Proje "yalnızca yerel" ise model isteği buluta çıkmaz; çıkan her istek kayda geçer (içerik değil, boyut ve adres).
+const cloudAudit = new CloudAudit(path.join(WORKSPACE_DIR, "cloud-audit.jsonl"));
+const localOnlyKey = () => `local_only:${studioSession.ensureProject().id}`;
+const cloudPolicy = () => ({
+  localOnly: studioSession.store.getAppState(localOnlyKey()) === "1",
+  projectId: studioSession.ensureProject().id,
+  audit: cloudAudit,
+});
 
 // Bellekteki her kod/sepet değişikliği SQLite'a yazılır ve arayüze yansıtılır.
 codeStore.setOnChange((state) => {
@@ -219,6 +242,7 @@ async function webRead({ url, approve = false }) {
 }
 
 const orchestrator = new AgentOrchestrator({
+  cloudPolicy,
   llamaManager,
   reaClient,
   targetSession,
@@ -758,6 +782,27 @@ ipcMain.handle("target:run-ghidra", async () => {
   return summarizeTargetForUi(target);
 });
 
+orchestrator.onAnnotation = () => emitToUi("annotations:changed", null);
+
+ipcMain.handle("workbench:call", async (_ev, { method, args } = {}) => {
+  if (!WORKBENCH_METHODS.has(method)) throw new Error(`Bilinmeyen işlem: ${method}`);
+  return await workbench[method](args ?? {});
+});
+
+ipcMain.handle("workbench:export-notes", async (_ev, { format } = {}) => workbench.exportNotes({ format, dir: currentSettings.exportsDir }));
+
+ipcMain.handle("workbench:import-notes", async () => {
+  const res = await dialog.showOpenDialog(mainWindow, { title: tr("Not dosyası seç"), properties: ["openFile"], filters: [{ name: "JSON", extensions: ["json"] }] });
+  return res.canceled ? null : workbench.importNotes({ file: res.filePaths[0] });
+});
+
+ipcMain.handle("privacy:get", async () => ({ localOnly: cloudPolicy().localOnly, requests: cloudAudit.list(50) }));
+
+ipcMain.handle("privacy:set-local-only", async (_ev, value) => {
+  studioSession.store.setAppState(localOnlyKey(), value ? "1" : "0");
+  return { localOnly: cloudPolicy().localOnly };
+});
+
 ipcMain.handle("target:query-items", async (_ev, payload = {}) => {
   return targetSession.queryExplorerItems(payload || {});
 });
@@ -915,6 +960,7 @@ ipcMain.handle("rebuild:start", async (_ev, { outputDir, specPath, userGoal = ""
       // ignore
     }
   }
+  guardCloudCall({ ...cloudPolicy(), isCloud: true, task: "rebuild", provider: currentSettings.cliProvider, model: currentSettings.cliModel, endpoint: "", chars: 0 });
   activeRebuildAbort = new AbortController();
   const analysisMode = currentSettings.analysisMode || "deep";
   emitToUi("rebuild:log", `[BUILD] Yeniden inşa başlatıldı (${targetStack}, ${analysisMode})...`);

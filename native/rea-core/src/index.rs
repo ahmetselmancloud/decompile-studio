@@ -1,6 +1,7 @@
 //! `index-l2`: writes the static index of one module into the shared SQLite WAL database.
 //! The schema is owned by backend/binaryIndexStore.js; this process only fills it.
 use crate::inspect::limitation;
+use crate::libmatch;
 use crate::pe::*;
 use crate::scan::*;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -8,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 /// Small transactions: the app writes to the same database and must never wait long for the lock.
 const TX_ROWS: usize = 10_000;
 const FTS_FULL_LIMIT: usize = 50_000;
@@ -22,6 +23,8 @@ pub struct Options {
     pub max_code_mb: u64,
     pub max_strings: usize,
     pub l1_only: bool,
+    /// Shared store of body hashes learned from functions whose library is known by path.
+    pub lib_db: Option<String>,
     pub chunk_bytes: u64,
 }
 
@@ -223,6 +226,40 @@ impl Writer {
         Ok(())
     }
 
+    fn write_lib_matches(&mut self, named: &[NamedFn], strings: &[FoundString], code: &CodeScan, lib_db: Option<&str>) -> Res<usize> {
+        let mut functions: Vec<_> = named.iter().map(|f| libmatch::Func { rva: f.begin, size: f.end - f.begin, name: &f.name }).collect();
+        functions.sort_unstable_by_key(|f| f.rva);
+        functions.dedup_by_key(|f| f.rva);
+        let mut values: Vec<_> = strings.iter().map(|s| (s.rva, s.value.as_str())).collect();
+        values.sort_unstable();
+        let pick = |kinds: &[Kind]| code.edges.iter().filter(|e| kinds.contains(&e.kind)).map(|e| (e.src, e.dst)).collect::<Vec<_>>();
+        // The library store is an extra: without it only the hash layer is lost.
+        let store = lib_db.and_then(|p| open_lib_db(p).ok());
+        let known = store.as_ref().and_then(|db| known_hashes(db, &code.hashes).ok()).unwrap_or_default();
+        let input = libmatch::Input {
+            functions: &functions,
+            strings: &values,
+            string_refs: &pick(&[Kind::StringXref]),
+            calls: &pick(&[Kind::CallDirect, Kind::TailCall, Kind::LeafCandidate]),
+            hashes: &code.hashes,
+            known: &known,
+        };
+        let tags = libmatch::tag(&input);
+        while self.db.execute(
+            &format!("UPDATE functions SET lib_match=NULL WHERE id IN (SELECT id FROM functions WHERE module_id=?1 AND lib_match IS NOT NULL LIMIT {TX_ROWS})"),
+            [self.module],
+        )? == TX_ROWS {}
+        self.batches("UPDATE functions SET lib_match=?3 WHERE module_id=?1 AND rva=?2", &tags, |st, t, m| {
+            let confidence = (f64::from(t.confidence) * 100.0).round() / 100.0;
+            let value = json!({ "lib": t.lib, "layer": t.layer, "confidence": confidence, "candidates": t.candidates });
+            st.execute(params![m, t.rva, value.to_string()]).map(drop)
+        })?;
+        if let Some(mut db) = store {
+            let _ = learn(&mut db, &libmatch::learnable(&input, &tags));
+        }
+        Ok(tags.iter().filter(|t| !t.lib.is_empty()).count())
+    }
+
     /// Scan pieces saved by an interrupted run.
     fn saved_chunks(&self) -> Res<HashMap<usize, Chunk>> {
         let mut st = self.db.prepare("SELECT chunk,data FROM scan_runs WHERE module_id=?1 AND stage='code' AND data IS NOT NULL")?;
@@ -236,6 +273,41 @@ impl Writer {
         }
         Ok(out)
     }
+}
+
+fn open_lib_db(path: &str) -> rusqlite::Result<Connection> {
+    let db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+         CREATE TABLE IF NOT EXISTS libhash (hash TEXT NOT NULL, lib TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (hash,lib)) WITHOUT ROWID;",
+    )?;
+    Ok(db)
+}
+
+fn known_hashes(db: &Connection, hashes: &[(u32, String)]) -> rusqlite::Result<HashMap<String, Vec<(String, String)>>> {
+    let own: std::collections::HashSet<&str> = hashes.iter().map(|h| h.1.as_str()).collect();
+    let mut out: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut st = db.prepare("SELECT hash,lib,name FROM libhash")?;
+    let mut rows = st.query([])?;
+    while let Some(row) = rows.next()? {
+        let hash = row.get_ref(0)?.as_str()?;
+        if own.contains(hash) {
+            out.entry(hash.to_string()).or_default().push((row.get(1)?, row.get(2)?));
+        }
+    }
+    Ok(out)
+}
+
+fn learn(db: &mut Connection, rows: &[(&str, String, &str)]) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    {
+        let mut st = tx.prepare("INSERT OR IGNORE INTO libhash (hash,lib,name) VALUES (?1,?2,?3)")?;
+        for (hash, lib, name) in rows {
+            st.execute(params![hash, lib, name])?;
+        }
+    }
+    tx.commit()
 }
 
 fn set_mark(db: &Connection, module: i64, step: &str, value: i64) -> rusqlite::Result<()> {
@@ -371,6 +443,8 @@ fn index(o: &Options) -> Res<()> {
     w.resumable("hashes", "UPDATE functions SET body_hash=?3 WHERE module_id=?1 AND rva=?2", &code.hashes, |st, (rva, hash), m| {
         st.execute(params![m, rva, hash]).map(drop)
     })?;
+    w.stage("L2", "running", 0.95, "kütüphane kodu ayırt ediliyor")?;
+    let lib_count = w.write_lib_matches(&named, &strings.items, &code, o.lib_db.as_deref())?;
 
     let (code_ratio, string_ratio) = (ratio(code.scanned, code.total), ratio(strings.scanned, strings.total));
     let mut limits: Vec<Value> = serde_json::from_str(&old).unwrap_or_default();
@@ -401,7 +475,7 @@ fn index(o: &Options) -> Res<()> {
     let _ = w.db.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
     emit(json!({
         "event": "done", "ok": true, "functionCount": named.len(), "fragmentCount": pdata.fragments.len(),
-        "stringCount": strings.items.len(), "edgeCount": code.edges.len(), "edgesByKind": counts,
+        "libraryFunctions": lib_count, "stringCount": strings.items.len(), "edgeCount": code.edges.len(), "edgesByKind": counts,
         "decodedBytes": code.decoded, "resumed": resumed, "codeRatio": code_ratio, "stringRatio": string_ratio, "cappedFlags": flags, "limitations": limits,
         "l1Ms": l1_ms, "elapsedMs": started.elapsed().as_millis() as u64,
     }));

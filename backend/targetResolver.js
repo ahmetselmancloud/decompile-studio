@@ -8,7 +8,9 @@ import { PULLS_DIR, WORKSPACE_DIR } from "../config/defaults.js";
 import { listAsarEntries, listDirectorySourceFiles } from "./codeExtractor.js";
 import { Il2CppIndex } from "./il2cppParser.js";
 import { BinaryIndexStore } from "./binaryIndexStore.js";
-import { hasClrHeader, inspectPeBinary } from "./peInspector.js";
+import { computeQuickFingerprint, hasClrHeader, inspectPeBinary } from "./peInspector.js";
+import { isNativeAot } from "./dotnetInspector.js";
+import { runIndexJob } from "./indexWorker.js";
 import { discoverSuiteBinaries, indexNativeSuite } from "./suiteIndexer.js";
 import { canIndexWithCore, checkDatabase, indexModuleL2, inspectPe, isReaCoreAvailable } from "./reaCoreBridge.js";
 import { discoverAsarNativeAddons } from "./jsBundleIndexer.js";
@@ -351,6 +353,17 @@ function extractReadableStringsFromBuffer(buf, minLen = 5, maxStrings = 6000) {
   return out;
 }
 
+function isElfFile(filePath) {
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const magic = Buffer.alloc(4);
+    fs.readSync(fd, magic, 0, 4, 0);
+    return magic.toString("latin1") === "\x7fELF";
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export class TargetSession {
   constructor(reaClient, onProgress = () => {}, { binaryIndexStore = null, onCoverage = () => {} } = {}) {
     this.rea = reaClient;
@@ -360,6 +373,66 @@ export class TargetSession {
     this.onCoverage = onCoverage;
     this.l2AbortController = null;
     this.l2Done = null;
+  }
+
+  /** ELF/.NET/JNI indeksini ayrı iş parçacığında kurar; `apply` yalnızca hedef hâlâ açıksa çalışır. */
+  async _runIndexJob(fingerprintOf, job, apply, prefix = "") {
+    if (!this.binaryIndexStore) return null;
+    this.l2AbortController ??= new AbortController();
+    const { signal } = this.l2AbortController;
+    try {
+      const store = await this._openIndexStore(`${prefix}${await computeQuickFingerprint(fingerprintOf)}`);
+      if (store.dbPath === ":memory:") return null; // iş parçacığı bellekteki dosyayı göremez
+      const result = await runIndexJob({ ...job, dbPath: store.dbPath }, { signal, onProgress: this.onProgress });
+      if (!signal.aborted) apply(result, store);
+      return result;
+    } catch (err) {
+      if (!signal.aborted) apply({ ok: false, reason: err?.message || String(err) }, null);
+      return { ok: false, reason: err?.message || String(err) };
+    }
+  }
+
+  async openElf(detected) {
+    this.onProgress(`ELF kütüphanesi taranıyor: ${path.basename(detected.path)}...`);
+    let opened = null;
+    await this._runIndexJob(detected.path, { kind: "elf", filePath: detected.path }, (result, store) => (opened = { result, store }));
+    if (!opened?.result.ok) throw new Error(`ELF dosyası açılamadı: ${opened?.result.reason || "işlem iptal edildi"}`);
+    const { result, store } = opened;
+    const coverage = store.getModuleCoverage(result.moduleId);
+    this.activeTarget = {
+      kind: "native", displayName: path.basename(detected.path), path: detected.path, exePath: null,
+      runtimeHint: `Native ELF (${result.arch})`, openInfo: null, overview: { elf: result.info }, peInfo: null,
+      indexModuleId: result.moduleId, coverage, l2Stats: coverage.l2Stats, limitations: coverage.limitations,
+      ghidraStatus: "idle", reaBinaryOpen: false, procedures: [], explorerItems: null, il2cppIndex: null, warnings: [],
+    };
+    return this.activeTarget;
+  }
+
+  _indexManagedInBackground(target) {
+    this.l2Done = this._runIndexJob(target.path, { kind: "dotnet", filePath: target.path }, (result) => {
+      if (this.activeTarget !== target) return;
+      if (!result.ok) {
+        target.warnings.push({ severity: "warning", code: "dotnet_index_failed", title: ".NET çağrı indeksi kurulamadı", detail: result.reason });
+        return;
+      }
+      Object.assign(target, { indexModuleId: result.moduleId, reaBinaryOpen: false, runtimeHint: result.flavor === "readytorun" ? `${target.runtimeHint} · ReadyToRun` : target.runtimeHint });
+      this.onProgress(".NET çağrı, metin ve P/Invoke indeksi hazır.");
+      this._refreshCoverage(target);
+    }, "net-");
+  }
+
+  _linkJniInBackground(target) {
+    if (!target.zipEntries?.some((e) => e.name.startsWith("lib/") && e.name.endsWith(".so"))) return;
+    const job = { kind: "jni", apkPaths: target.apkBundlePaths, cacheDir: target.cacheDir };
+    this.l2Done = this._runIndexJob(target.path, job, (result) => {
+      if (this.activeTarget !== target) return;
+      if (!result.ok) {
+        target.warnings.push({ severity: "warning", code: "jni_index_failed", title: "JNI bağları çıkarılamadı", detail: result.reason });
+        return;
+      }
+      target.jni = result;
+      this.onProgress(`JNI bağları hazır: ${result.nativeMethods} native metodun ${result.nativeMethods - result.dynamicCount} tanesi .so fonksiyonuna bağlandı.`);
+    }, "apk-");
   }
 
   /** L1+L2'yi ayrı süreçte başlatır. `l1` L1 yazıldığında, `done` iş bittiğinde çözülür; ikisi de reddetmez. */
@@ -460,7 +533,8 @@ export class TargetSession {
     if (!target) {
       return { items: [], total: 0, offset: 0, limit, hasMore: false, coverage: null, limitations: [] };
     }
-    if (target.indexModuleId && this.binaryIndexStore) {
+    // .NET hedefinde gezgin tipleri gösterir; indeks yalnızca arama ve çağrı grafiği içindir.
+    if (target.kind === "native" && target.indexModuleId && this.binaryIndexStore) {
       let res;
       try {
         res = this.binaryIndexStore.queryExplorerItems({
@@ -1072,6 +1146,7 @@ export class TargetSession {
       sourceOrigin: options.sourceOrigin || "pc-apk",
       adbSerial: options.adbSerial || null,
     };
+    this._linkJniInBackground(this.activeTarget);
     return this.activeTarget;
   }
 
@@ -1235,6 +1310,7 @@ export class TargetSession {
       membersEvidenceId,
       types,
     };
+    this._indexManagedInBackground(this.activeTarget);
     return this.activeTarget;
   }
 
@@ -1348,10 +1424,20 @@ export class TargetSession {
   }
 
   async openNative(settings, detected) {
+    if (isElfFile(detected.path)) return await this.openElf(detected);
     this.onProgress("Native ikili dosya Ghidra ile analiz ediliyor (ilk analiz 20-90 sn sürebilir)...");
 
     let il2cppIndex = null;
     const warnings = [];
+    if (isNativeAot(detected.path)) {
+      detected = { ...detected, runtimeHint: ".NET NativeAOT" };
+      warnings.push({
+        severity: "info",
+        code: "dotnet_nativeaot",
+        title: ".NET NativeAOT uygulaması",
+        detail: "C# kodu makine koduna derlenmiş; IL ve tip bilgisi yok. Dosya native yoldan inceleniyor.",
+      });
+    }
     if (detected.il2cppMetadataPath && fs.existsSync(detected.il2cppMetadataPath)) {
       try {
         this.onProgress("PC Unity IL2CPP global-metadata.dat çözümleniyor...");
@@ -1688,6 +1774,10 @@ export class TargetSession {
       }
       const merged = [...internalProcs.slice(0, 2500), ...externalProcs.slice(0, 1000)];
       if (merged.length > 0) target.procedures = merged;
+      if (target.indexModuleId) {
+        const named = this.binaryIndexStore.applySymbolNames(target.indexModuleId, internalProcs.map((p) => ({ address: p?.address, name: String(p?.value || p?.name || "") })));
+        if (named) this.onProgress(`Ghidra kütüphane tanıma: ${named} fonksiyonun adı bulundu.`);
+      }
       target.ghidraStatus = "ready";
       target.reaBinaryOpen = true;
       this.onProgress(`Ghidra derin analizi tamamlandı (${target.procedures.length} prosedür).`);

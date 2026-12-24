@@ -7,6 +7,7 @@ export const READ_ONLY_TOOLS = new Set([
   "decompile_il2cpp_method",
   "decompile_method",
   "decompile_native_so",
+  "decompile_type",
   "get_xrefs",
   "hybrid_search",
   "inspect_class",
@@ -26,7 +27,9 @@ export const READ_ONLY_TOOLS = new Set([
   "search_flutter_packages",
   "search_flutter_tokens",
   "search_functions",
+  "propose_name", // yalnızca öneri yazar; ad, kullanıcı onaylayınca geçerli olur
   "search_il2cpp_strings",
+  "search_jni_links",
   "search_il2cpp_types",
   "search_mono_strings",
   "search_mono_types",

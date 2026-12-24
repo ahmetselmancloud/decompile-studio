@@ -175,6 +175,12 @@ async function testAsync(name, fn) {
 }
 
 /** Arayüz kodu modüllere ayrıldığı için sözleşme testleri hepsini birlikte okur. */
+/** Ajan kodu orkestratör, backend/agent ve backend/tools dosyalarına bölünmüştür. */
+function readAgentSource() {
+  const parts = ["agent", "tools"].flatMap((d) => fs.readdirSync(path.join(ROOT, "backend", d)).map((f) => path.join(d, f)));
+  return ["agentOrchestrator.js", ...parts].map((f) => fs.readFileSync(path.join(ROOT, "backend", f), "utf8")).join("\n");
+}
+
 function readUiSource() {
   const files = ["renderer.js", "store.js", ...["lib", "tabs"].flatMap((d) => fs.readdirSync(path.join(ROOT, "ui", d)).map((f) => path.join(d, f)))];
   return files.map((f) => fs.readFileSync(path.join(ROOT, "ui", f), "utf8")).join("\n");
@@ -1694,7 +1700,7 @@ test("ana süreç ve arayüz kalıcılık akışını bağlar", () => {
   assert.match(htmlSrc, /id="evidencePanel"/);
   assert.match(htmlSrc, /id="claimsList"/);
 
-  const orchestratorSrc = fs.readFileSync(path.join(ROOT, "backend", "agentOrchestrator.js"), "utf8");
+  const orchestratorSrc = readAgentSource();
   assert.match(orchestratorSrc, /_applyClaimAudit/);
   assert.match(orchestratorSrc, /emit\("claim_audit"/);
   assert.match(orchestratorSrc, /formatClaimAudit/);
@@ -2397,7 +2403,7 @@ test("read_web_source aracı içeriği untrusted_source içinde döndürür", as
 });
 
 test("sistem istemi dış kaynak kuralını içerir", () => {
-  const orchestratorSrc = fs.readFileSync(path.join(ROOT, "backend", "agentOrchestrator.js"), "utf8");
+  const orchestratorSrc = readAgentSource();
   assert.match(orchestratorSrc, /DIŞ KAYNAK KURALI/);
   assert.match(orchestratorSrc, /<untrusted_source>/);
   assert.match(orchestratorSrc, /UNTRUSTED_SOURCE_RULE/);
@@ -3344,7 +3350,7 @@ test("ana süreç ve arayüz adaptörleri, RAG'i, profilleri ve karşılama kart
   assert.match(mainSrc, /adaptAnnotation/);
   assert.match(mainSrc, /ragContext/);
 
-  const orchestratorSrc = fs.readFileSync(path.join(ROOT, "backend", "agentOrchestrator.js"), "utf8");
+  const orchestratorSrc = readAgentSource();
   assert.match(orchestratorSrc, /İLGİLİ KANIT KIRINTILARI/);
   assert.match(orchestratorSrc, /_modelTemperature/);
 
@@ -3684,6 +3690,7 @@ await testAsync("401 yanıtında anlaşılır API anahtarı hatası döner, 404'
 test("shouldSendThinkingParam ve OpenRouter başlıkları doğru çalışır", () => {
   assert.equal(isLocalBaseUrl("http://127.0.0.1:1234/v1"), true);
   assert.equal(isLocalBaseUrl("https://api.openai.com/v1"), false);
+  for (const host of ["127.0.0.1.evil.com", "localhost.evil.com", "evil.com/127.0.0.1", "127.0.0.1@evil.com"]) assert.equal(isLocalBaseUrl(`http://${host}/v1`), false, host);
   assert.equal(
     shouldSendThinkingParam({ engineMode: "external", externalSendThinkingParam: "auto" }, "https://api.openai.com/v1"),
     false,
@@ -5588,7 +5595,7 @@ await testAsync("ui/store abonelikleri birleştirir; yeni arayüz modülleri 400
 console.log("\n[43] İngilizce arayüz");
 
 test("ekrana çıkabilen her Türkçe metnin İngilizcesi var ve yer tutucuları tam", () => {
-  const files = ["ui", "ui/lib", "ui/tabs", "electron", "config", "backend"].flatMap((dir) =>
+  const files = ["ui", "ui/lib", "ui/tabs", "electron", "config", "backend", "backend/agent", "backend/tools"].flatMap((dir) =>
     fs.readdirSync(path.join(ROOT, dir)).filter((f) => /\.(?:js|html)$/.test(f) && !/^(?:en|i18n)\.js$/.test(f)).map((f) => `${dir}/${f}`),
   );
   const missing = files.flatMap((file) =>

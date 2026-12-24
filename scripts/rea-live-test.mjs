@@ -15,7 +15,7 @@ const rea = new ReaClientManager(
 );
 
 const usedTools = new Set();
-for (const file of ["backend/reaClient.js", "backend/targetResolver.js", "backend/agentOrchestrator.js", "electron/main.js"]) {
+for (const file of ["backend/reaClient.js", "backend/targetResolver.js", "electron/main.js", ...["agent", "tools"].flatMap((d) => fs.readdirSync(path.join(ROOT, "backend", d)).map((f) => `backend/${d}/${f}`))]) {
   const src = fs.readFileSync(path.join(ROOT, file), "utf8");
   for (const m of src.matchAll(/callTool\([\s\S]{0,120}?"([a-z0-9_]+)"/g)) usedTools.add(m[1]);
 }

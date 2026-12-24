@@ -74,6 +74,11 @@ export function sha256File(filePath) {
   });
 }
 
+/** Bu dosyanın Ghidra projesi hazır mı? Hazır değilse ilk fonksiyon tüm dosyanın içe aktarılmasını bekler. */
+export async function hasGhidraProject(filePath) {
+  return fs.existsSync(path.join(WORKSPACE_DIR, "ghidra-cache", await quickFileFingerprint(filePath), `.imported.v${DECOMP_CACHE_VERSION}.ok`));
+}
+
 export async function quickFileFingerprint(filePath) {
   const handle = await fs.promises.open(filePath, "r");
   try {
@@ -110,14 +115,32 @@ function sanitizeCIdentifier(label) {
   );
 }
 
-export function enrichGhidraC(rawC, imageBaseHex, il2cppIndex) {
-  if (!rawC) return { code: "", resolvedCalls: [], sourceHints: [] };
+const CALL_TOKEN = /\b(?:func_0x|FUN_)([0-9a-fA-F]{5,16})\b/g;
+const toRva = (hex, imageBase) => {
+  const abs = Number.parseInt(hex, 16);
+  return abs >= imageBase ? abs - imageBase : abs;
+};
+
+/** Ham C kodunun adıyla andığı fonksiyonlar: ad değişince yalnızca bu listede geçen kodlar yenilenir. */
+export function referencedSymbols(rawC, imageBaseHex) {
+  const base = Number.parseInt(imageBaseHex || "0", 16) || 0;
+  return [...new Set([...String(rawC || "").matchAll(CALL_TOKEN)].map((m) => toRva(m[1], base)))];
+}
+
+/** `lineMap`: ham C satırı → [en küçük, en büyük RVA]; dönen harita temizlenmiş koddaki satırlara göredir. */
+export function enrichGhidraC(rawC, imageBaseHex, il2cppIndex, lineMap = []) {
+  if (!rawC) return { code: "", resolvedCalls: [], sourceHints: [], lineMap: [] };
   const imageBase = imageBaseHex ? Number.parseInt(imageBaseHex, 16) : 0;
   const resolvedCalls = [];
   const seenCalls = new Set();
   const sourceHints = new Set();
 
-  const strippedRaw = rawC
+  // Satırlar silinip kaydığı için eşlenen satırın sonuna işaret konur ve en sonda geri okunur.
+  const marks = new Map((lineMap || []).map((row, i) => [row[0], i]));
+  const marked = marks.size
+    ? rawC.split("\n").map((line, i) => (marks.has(i) ? `${line.trimEnd()}\u0001${marks.get(i)}\u0002` : line)).join("\n")
+    : rawC;
+  const strippedRaw = marked
     .replace(
       /\/\*\s*WARNING:\s*(?:Removing unreachable block|Possible PIC construction|Globals starting with|Restarting|Type propagation|Subroutine does not return|Treating indirect jump)[\s\S]*?\*\/[ \t]*\r?\n?/g,
       "",
@@ -125,10 +148,8 @@ export function enrichGhidraC(rawC, imageBaseHex, il2cppIndex) {
     .replace(/^[ \t]+\r?$/gm, "")
     .replace(/\n{3,}/g, "\n\n");
 
-  const code = strippedRaw.replace(/\b(?:func_0x|FUN_)([0-9a-fA-F]{5,16})\b/g, (full, hex) => {
-    const absAddr = Number.parseInt(hex, 16);
-    if (!Number.isFinite(absAddr)) return full;
-    const rva = absAddr >= imageBase ? absAddr - imageBase : absAddr;
+  const named = strippedRaw.replace(CALL_TOKEN, (full, hex) => {
+    const rva = toRva(hex, imageBase);
     const label = il2cppIndex?.resolveAddressLabel?.(rva);
     if (!label) return `${full}_rva_0x${rva.toString(16)}`;
 
@@ -138,11 +159,26 @@ export function enrichGhidraC(rawC, imageBaseHex, il2cppIndex) {
       seenCalls.add(label);
       resolvedCalls.push({ rva: `0x${rva.toString(16)}`, label });
     }
+    if (label === `sub_${rva.toString(16)}`) return label;
     return `${sanitizeCIdentifier(label)} /* 0x${rva.toString(16)} */`;
   });
+  const outMap = [];
+  // Silinen uyarı satırının işareti boş satırda kalabilir; baştaki boş satırlar işaretleriyle birlikte atılır.
+  const code = named
+    .replace(/^(?:\s|\u0001\d+\u0002)+/, "")
+    .trimEnd()
+    .split("\n")
+    .map((line, i) =>
+      line.replace(/\u0001(\d+)\u0002/g, (_, k) => {
+        if (!line.startsWith("\u0001")) outMap.push([i, lineMap[k][1], lineMap[k][2]]);
+        return "";
+      }),
+    )
+    .join("\n");
 
   return {
-    code: code.trim(),
+    code,
+    lineMap: outMap,
     resolvedCalls,
     sourceHints: [...sourceHints].slice(0, 20),
   };
@@ -268,6 +304,7 @@ export async function decompileTargetedWithGhidra({
   il2cppIndex = null,
   indexStore = null,
   forceOversized = false,
+  needLineMap = false,
   signal = null,
   onProgress = () => {},
   timeoutMs = 150_000,
@@ -327,8 +364,22 @@ export async function decompileTargetedWithGhidra({
       analyzer: "ghidra",
       analyzerVersion: `v${DECOMP_CACHE_VERSION}`,
       code: item.rawC,
-      meta: { imageBaseHex: item.imageBaseHex, body: item.body },
+      meta: {
+        imageBaseHex: item.imageBaseHex,
+        body: item.body,
+        lineMap: item.lineMap ?? [],
+        referenced_symbols: referencedSymbols(item.rawC, item.imageBaseHex),
+      },
     });
+  // Satır haritası olmayan eski kayıt, yalnızca haritayı isteyen görünüm için yeniden üretilir.
+  const usable = (hit) => hit?.hit && hit.code && (!needLineMap || hit.meta?.lineMap);
+  const fromCache = (rva, hit) => ({
+    rva,
+    cached: true,
+    body: hit.meta?.body || "",
+    referenced: hit.meta?.referenced_symbols ?? [],
+    ...enrichGhidraC(hit.code, hit.meta?.imageBaseHex || "0", il2cppIndex, hit.meta?.lineMap),
+  });
   const outMap = new Map();
   const pending = [];
 
@@ -351,9 +402,8 @@ export async function decompileTargetedWithGhidra({
           },
         ],
       });
-    } else if (hit?.hit && hit.code) {
-      const enriched = enrichGhidraC(hit.code, hit.meta?.imageBaseHex || "0", il2cppIndex);
-      outMap.set(rva, { rva, cached: true, body: hit.meta?.body || "", ...enriched });
+    } else if (usable(hit)) {
+        outMap.set(rva, fromCache(rva, hit));
     } else {
       pending.push(rva);
     }
@@ -378,9 +428,8 @@ export async function decompileTargetedWithGhidra({
           sourceHints: [],
           limitations: [{ code: "quarantined", severity: "warning", message: `${rva} karantinada.` }],
         });
-      } else if (hit?.hit && hit.code) {
-        const enriched = enrichGhidraC(hit.code, hit.meta?.imageBaseHex || "0", il2cppIndex);
-        outMap.set(rva, { rva, cached: true, body: hit.meta?.body || "", ...enriched });
+      } else if (usable(hit)) {
+        outMap.set(rva, fromCache(rva, hit));
       } else {
         stillMissing.push(rva);
       }
@@ -451,8 +500,13 @@ export async function decompileTargetedWithGhidra({
       const item = parsed.get(rva);
       if (item?.status === "ok" && item.rawC) {
         saveSuccess(item);
-        const enriched = enrichGhidraC(item.rawC, item.imageBaseHex, il2cppIndex);
-        outMap.set(rva, { rva, cached: false, body: item.body || "", ...enriched });
+        outMap.set(rva, {
+          rva,
+          cached: false,
+          body: item.body || "",
+          referenced: referencedSymbols(item.rawC, item.imageBaseHex),
+          ...enrichGhidraC(item.rawC, item.imageBaseHex, il2cppIndex, item.lineMap),
+        });
       } else if (item?.status === "deferred") {
         outMap.set(rva, {
           rva,

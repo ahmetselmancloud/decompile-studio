@@ -2,6 +2,7 @@ mod disasm;
 mod guard;
 mod index;
 mod inspect;
+mod libmatch;
 mod pe;
 mod scan;
 
@@ -10,7 +11,7 @@ use std::collections::HashMap;
 
 const USAGE: &str = "rea-core guard --memory-mb <N> --timeout-ms <N> [--cwd <dir>] [--stdin] -- <cmd> [args...]
 rea-core inspect-pe <path> [--max-functions <N>]
-rea-core index-l2 <path> --db <sqlite> --module-id <id> [--max-code-mb <N>] [--max-strings <N>] [--stage l1|l2] [--chunk-kb <N>]
+rea-core index-l2 <path> --db <sqlite> --module-id <id> [--max-code-mb <N>] [--max-strings <N>] [--stage l1|l2] [--chunk-kb <N>] [--lib-db <sqlite>]
 rea-core check-db <sqlite>
 rea-core disasm <path> --rva <hex> [--size <bytes>]";
 
@@ -48,9 +49,10 @@ fn dispatch(command: &str, argv: &[String]) -> Result<(), String> {
             println!("{}", inspect::run(&a.path, max)?);
         }
         "index-l2" => {
-            let a = Args::parse(argv, &["--db", "--module-id", "--max-code-mb", "--max-strings", "--stage", "--chunk-kb"])?;
+            let a = Args::parse(argv, &["--db", "--module-id", "--max-code-mb", "--max-strings", "--stage", "--chunk-kb", "--lib-db"])?;
             index::run(&index::Options {
                 db: a.flags.get("--db").ok_or("--db gerekli")?.clone(),
+                lib_db: a.flags.get("--lib-db").cloned(),
                 module_id: a.number("--module-id")?.ok_or("--module-id gerekli")? as i64,
                 max_code_mb: a.number("--max-code-mb")?.unwrap_or(0),
                 max_strings: a.number("--max-strings")?.unwrap_or(2_000_000) as usize,

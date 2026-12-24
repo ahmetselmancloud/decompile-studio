@@ -7,7 +7,7 @@
 
 ## Komutlar
 - Başlat (dev): `npm start`
-- Test (226 otomatik test; önce `npm run build:core`): `npm test` · Rust: `cargo test --manifest-path native/rea-core/Cargo.toml`
+- Test (226 + 69 otomatik test; önce `npm run build:core`): `npm test` · Rust: `cargo test --manifest-path native/rea-core/Cargo.toml`
 - Doğruluk ölçümü (60 soru, `objdump` gerekir): `npm run eval` · Performans: `node scripts/scale-benchmark.mjs`
 - İkon üret (tek kaynak `build/icon-master.png` → PNG/ICO/UI/Docs): `npm run icon`
 - Paketle: `npm run package` → `release/Decompile Studio-win32-x64/Decompile Studio.exe`
@@ -41,3 +41,10 @@
   - Büyük tabloyu parça parça okuyan SQLite sorgularında `+module_id` kullan; aksi hâlde her parça tüm dizini tarar (açılışı 3,7 → 14 sn yapmıştı).
   - Durum ve bilinen sınırlar: `docs/roadmap/v1.6-plan.md` "Uygulama Durumu".
 - **v1.6 → v1.7 → v2.0 Yol Haritası Planları (2026-12-23):** 2. tur 3-model beyaz-kutu + adli kod denetimi sonrası 3 ayrı yol haritası belgesi oluşturuldu: `docs/roadmap/v1.6-plan.md` (ölü bağlantılar, `.pdata` `fragments`, worker thread, kapsam/kenar kapısı, Clean Room allowlist, CLI köprüsü kilidi, 7 KB `rea-guard.exe`, Electron 45.x, kalıcı Ghidra, `project.db`/`index.db`, 60 soruluk PDB eval), `docs/roadmap/v1.7-plan.md` (yapılandırılmış iddia + kör doğrulayıcı + sabit yönlendirici, 4 katmanlı kütüphane etiketleme, `annotations` `user_asserted`, ELF/JNI + `.NET`/ILSpy, `iced-x86 WASM` senkron disasm/XREF/yerel graf, `agentOrchestrator.js` modülerleştirme) ve `docs/roadmap/v2.0-plan.md` (ETW/Frida/TTD `dynamic_confirmed`, taint-bariyerli Clean Room Spec IR + diferansiyel uygunluk matrisi, `v1 ↔ v2` Binary Diff, Flutter/Hermes tam üreticileri).
+- **v1.7 Workbench (2026-12-24, `feat/v1.7-workbench`):**
+  - Orkestratör parçaları `backend/agent/` (`loop`, `prompts`, `verify`, `context`, `session`, `model`, `router`, `claimLedger`, `ledgerRun`, `featureTask`), araçlar `backend/tools/` (`registry` + hedef türüne göre dosyalar). Her dosya <= 40 KB.
+  - Hedef okuyucular: `elfReader` + `elfInspector` + `itanium`, `jniBridge`, `dotnetMetadata` + `dotnetInspector`; hepsi `backend/indexWorker.js` iş parçacığında indekslenir. Ortak anahtar `(module_id, addr_kind, addr)`, modüller arası bağlar `xedges`.
+  - Adlar ve notlar `project.db` içinde (`backend/annotationStore.js`). Ajan önerisi kullanıcı onaylayana kadar hiçbir araçta gerçek ad gibi dönmez.
+  - Arayüzün tek adres kaynağı `state.currentAddress`; geçiş `ui/lib/navigation.js` içindeki `goTo` ile yapılır. Görünümler: `ui/tabs/{codeViewer,xrefDrawer,localGraph,palette,explorer,privacy}.js`; arka uçtaki karşılığı `backend/workbench.js` (tek IPC: `workbench:call`).
+  - `scripts/tests/conversations.golden.json` ajan davranışını sabitler. Bilerek değiştirdiysen önce farkın nedenini doğrula, sonra `UPDATE_GOLDEN=1` ile yenile.
+  - Durum ve ölçülmeyen ölçütler: `docs/roadmap/v1.7-plan.md` "Uygulama Durumu".

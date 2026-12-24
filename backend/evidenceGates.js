@@ -4,6 +4,8 @@ import { auditTextClaims } from "./claimVerifier.js";
 
 const FENCE_RE = /```(?:[\w+#.-]*[ \t]*\r?\n)?([\s\S]*?)```/g;
 const ADDR_RE = /\b(?:0x|sub_)([0-9a-f]{4,16})\b/gi;
+/** Türü yazılmış adres (`il_token:0x06000012`) yalnızca o türdeki modülde aranır. */
+const TYPED_ADDR_RE = /\b(?:(rva|il_token|dex_method|hbc_fn|js_offset|snapshot):)?(?:0x|sub_)([0-9a-f]{4,16})\b/gi;
 const NEGATION_RE =
   /(?:hiçbir yerde|bulunmuyor|mevcut değil|yoktur|kullanılmıyor|içermiyor|(?:does not|do not|doesn't|don't) (?:exist|contain)|not (?:found|present|used) anywhere|(?:is|are) (?:not present|never used|never called)|never called|has no callers|there (?:is|are) no (?!need|doubt|way|guarantee))/giu;
 const LIMITS = [
@@ -47,6 +49,17 @@ function askStore(store, method, ...args) {
   }
 }
 
+/** Hedefin `(module_id, addr_kind)` çiftleri; kenarla bağlı modüller (JNI, P/Invoke) de sayılır. */
+function scopesOf(store, moduleId) {
+  try {
+    const linked = store?.getLinkedModules?.(moduleId);
+    if (linked?.length) return linked;
+  } catch {
+    // indeks kapalıysa yalnızca hedef modül kalır
+  }
+  return [{ moduleId, addrKind: "rva" }];
+}
+
 export function checkExistenceGate({ text = "", corpus = [], indexStore = null, moduleId = null } = {}) {
   const known = new Set();
   for (const doc of toDocs(corpus)) {
@@ -55,12 +68,16 @@ export function checkExistenceGate({ text = "", corpus = [], indexStore = null, 
     for (const m of doc.matchAll(/\b([0-9][0-9a-f]{0,16})h\b/gi)) known.add(BigInt(`0x${m[1]}`));
   }
   const refs = new Map();
-  for (const m of String(text).matchAll(ADDR_RE)) refs.set(m[0].toLowerCase(), BigInt(`0x${m[1]}`));
+  for (const m of String(text).matchAll(TYPED_ADDR_RE)) refs.set(m[0].toLowerCase(), { value: BigInt(`0x${m[2]}`), kind: m[1]?.toLowerCase() });
+  const scopes = refs.size ? scopesOf(indexStore, moduleId) : [];
   const unverified = [...refs]
-    .filter(([, value]) => {
+    .filter(([, { value, kind }]) => {
       if (known.has(value)) return false;
       const rva = Number(value);
-      return !(Number.isSafeInteger(rva) && askStore(indexStore, "hasFunctionRva", moduleId, rva));
+      return !(
+        Number.isSafeInteger(rva) &&
+        scopes.some((s) => (!kind || s.addrKind === kind) && askStore(indexStore, "hasFunctionRva", s.moduleId, rva))
+      );
     })
     .map(([ref]) => ref);
   return gate(refs.size, unverified);
@@ -114,10 +131,12 @@ export function checkEdgeGate({ text = "", corpus = [], indexStore = null, modul
     if (/çağırır|calls/.test(op) && !(looksSymbol(tickA, a) && looksSymbol(tickB, b))) continue;
     edges.set(`${a} -> ${b}`, [a, b]);
   }
+  const moduleIds = edges.size ? scopesOf(indexStore, moduleId).map((s) => s.moduleId) : [];
   const unverified = [...edges]
     .filter(
       ([, [a, b]]) =>
-        !askStore(indexStore, "hasEdgeBetween", moduleId, a, b) &&
+        !moduleIds.some((id) => askStore(indexStore, "hasEdgeBetween", id, a, b)) &&
+        !askStore(indexStore, "hasCrossEdge", moduleIds, a, b) &&
         !hasCallLine(lines, a, b),
     )
     .map(([key]) => key);

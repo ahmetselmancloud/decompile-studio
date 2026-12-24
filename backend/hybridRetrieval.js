@@ -8,7 +8,7 @@ const CHANNEL_LIMIT = 100;
 const STRING_LIMIT = 40;
 const XREF_LIMIT = 5000;
 // exactString diğer kanalların toplamını geçer: tam cümle eşleşmesi hep öndedir.
-const WEIGHTS = Object.freeze({ exactString: 4, fnLexical: 1.0, stringXref: 1.35, linkMatch: 0.75, graphHop: 0.9 });
+const WEIGHTS = Object.freeze({ exactString: 4, fnLexical: 1.0, stringXref: 1.35, linkMatch: 0.75, graphHop: 0.9, semantic: 1.0 });
 
 const DICTIONARY = [
   [/\b(ag\b|agi|internet|senkron|esitle|sync|http|socket|soket|baglanti|sunucu|network)/, ["sync", "http", "socket", "connect", "request"]],
@@ -26,6 +26,8 @@ const STOPWORDS = new Set([
   "bir", "icin", "ile", "olan", "nasil", "nerede", "hangi", "bul", "yapan", "eden",
   "fonksiyon", "fonksiyonu", "fonksiyonlari", "kod", "the", "and", "for", "with", "where", "find", "function",
 ]);
+// Kütüphane fonksiyonu hiç silinmez; güveni 1 olan eşleşme puanının beşte birine iner.
+export const libraryFactor = (match) => (match?.lib ? 1 - 0.8 * Math.min(1, Number(match.confidence) || 0) : 1);
 const TR_ASCII = { ç: "c", ğ: "g", ı: "i", ö: "o", ş: "s", ü: "u" };
 
 const fold = (text) =>
@@ -84,6 +86,7 @@ export async function hybridRetrieve({
   limit = 25,
   maxHops = 2,
   maxGraphNodes = 500,
+  semanticRank = null, // (sorgu) => rva[]; ölçülen kazanç yetmediği için uygulamada kapalıdır (npm run eval)
 }) {
   const terms = expandTechnicalTerms(query, expandedTerms);
   const limitations = [];
@@ -137,8 +140,19 @@ export async function hybridRetrieve({
     const exact = /\s/.test(phrase)
       ? ((await indexStore.searchStrings({ moduleId, query: phrase, offset: 0, limit: STRING_LIMIT }))?.items ?? [])
       : [];
+    // Kelimeleri birlikte geçiren metin, yalnızca birini geçiren onlarca metnin arkasında kaybolmasın.
+    const own = [...new Set((phrase.match(/[\p{L}\p{N}_]{3,}/gu) ?? []).filter((w) => !STOPWORDS.has(fold(w))))].slice(0, 5);
+    const together = new Map();
+    if (own.length >= 2 && indexStore.searchStringsAll) {
+      const groups = [own, ...(own.length > 2 ? own.flatMap((a, i) => own.slice(i + 1).map((b) => [a, b])) : [])];
+      for (const words of groups) {
+        for (const s of await indexStore.searchStringsAll({ moduleId, words, limit: STRING_LIMIT })) {
+          if (!together.has(Number(s.rva))) together.set(Number(s.rva), { ...s, words: words.length });
+        }
+      }
+    }
     const exactRvas = new Set(exact.map((s) => Number(s.rva)));
-    const strings = new Map([...exact, ...lists.flat()].filter((s) => validRva(s.rva)).map((s) => [Number(s.rva), s.value]));
+    const strings = new Map([...exact, ...together.values(), ...lists.flat()].filter((s) => validRva(s.rva)).map((s) => [Number(s.rva), s.value]));
     if (!strings.size || typeof indexStore.getStringXrefCallers !== "function") return [];
     const rows = (await indexStore.getStringXrefCallers(moduleId, [...strings.keys()], XREF_LIMIT)) ?? [];
     if (rows.length >= XREF_LIMIT) {
@@ -161,7 +175,7 @@ export async function hybridRetrieve({
       const idf = Math.log(1 + total / (1 + callers.size));
       for (const [rva, row] of callers) {
         const fn = functions.get(rva) ?? { rva, name: row.fnName, score: 0, matched: [] };
-        fn.score += idf * (row.fnStringRefCount > 50 ? 0.35 : 1);
+        fn.score += idf * (together.get(strRva)?.words ?? 1) * (row.fnStringRefCount > 50 ? 0.35 : 1);
         fn.exact ||= exactRvas.has(strRva);
         fn.matched.push({ rva: strRva, value: strings.get(strRva), idf });
         functions.set(rva, fn);
@@ -196,8 +210,12 @@ export async function hybridRetrieve({
   });
   links.forEach((link, i) => addRank("linkMatch", link.rva, i + 1, { name: link.symbolName }));
 
+  if (semanticRank) (await guard("semantic", () => semanticRank(query), [])).forEach((rva, i) => addRank("semantic", rva, i + 1));
+
+  const libs = await guard("library", () => indexStore.getLibMatches?.(moduleId, [...candidates.keys()]) ?? new Map(), new Map());
+  const seedScore = (c) => computeRrfScore(c.ranks) * libraryFactor(libs.get(c.rva));
   const seedRvas = [...candidates.values()]
-    .sort((a, b) => computeRrfScore(b.ranks) - computeRrfScore(a.ranks))
+    .sort((a, b) => seedScore(b) - seedScore(a))
     .slice(0, SEED_COUNT)
     .map((c) => c.rva);
 
@@ -223,6 +241,10 @@ export async function hybridRetrieve({
       });
   }
 
+  for (const [rva, match] of await guard("library", () => indexStore.getLibMatches?.(moduleId, [...candidates.keys()].filter((r) => !libs.has(r))) ?? [], [])) {
+    libs.set(rva, match);
+  }
+
   if (coverage?.stageL2 === 0) {
     limitations.push({
       code: "l2_not_indexed",
@@ -236,7 +258,8 @@ export async function hybridRetrieve({
       rva: c.rva,
       rvaHex: c.rvaHex,
       name: c.name ?? `sub_${c.rvaHex.slice(2)}`,
-      score: computeRrfScore(ranks),
+      score: computeRrfScore(ranks) * libraryFactor(libs.get(c.rva)),
+      ...(libs.has(c.rva) && { library: libs.get(c.rva).lib }),
       channels: Object.keys(ranks),
       matchedStrings: c.matchedStrings,
       hops: c.hops,

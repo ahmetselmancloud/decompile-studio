@@ -21,10 +21,10 @@ fn disassemble(pe: &Pe, rva: u32, size: Option<u32>) -> Result<Value, String> {
         0x14C => 32,
         m => return Err(format!("disasm bu mimaride desteklenmiyor: {m:#x}")),
     };
-    let pdata = read_pdata(pe);
-    let known = pdata.functions.iter().find(|f| rva >= f.begin && rva < f.end);
+    // Reading the whole .pdata costs ~100 ms on a 365 MB module; a caller that knows the size skips it.
+    let known = if size.is_some() { None } else { read_pdata(pe).functions.into_iter().find(|f| rva >= f.begin && rva < f.end) };
     // Without an explicit size an address inside a function selects the whole function.
-    let (begin, len) = match (size, known) {
+    let (begin, len) = match (size, &known) {
         (Some(n), _) => (rva, n),
         (None, Some(f)) => (f.begin, f.end - f.begin),
         (None, None) => (rva, DEFAULT_SIZE),

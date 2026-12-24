@@ -64,7 +64,7 @@ The check has a limit: it shows that a number or name really appears in the code
 
 ### Option A: Download the release
 
-1. Download `Decompile-Studio-v1.6.3-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/decompile-studio/releases/latest).
+1. Download `Decompile-Studio-v1.7.0-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/decompile-studio/releases/latest).
 2. Extract the archive.
 3. Run `Decompile Studio.exe`. The build is not code-signed, so Windows SmartScreen may warn you.
 

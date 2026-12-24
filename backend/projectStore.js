@@ -4,6 +4,7 @@
 // dosyasında (project.db) tutar. Kullanıcı verisidir: her yazma diske zorlanır, günde bir
 // yedek alınır. `node:sqlite` ve FTS5 Electron 45'in gömülü Node 24 sürümünde hazır gelir.
 
+import { AnnotationStore } from "./annotationStore.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -301,6 +302,8 @@ export class ProjectStore {
     this.db.exec("PRAGMA foreign_keys = ON");
     this.db.exec("PRAGMA busy_timeout = 5000");
     this._migrate();
+    /** Kullanıcı adları ve notları; ikili dosyanın yeniden kurulan indeksinden ayrı durur. */
+    this.annotations = new AnnotationStore(this.db);
   }
 
   /** Eski studio.db'yi kopyalar, çökme sonrası bütünlüğü denetler ve günlük yedeği alır. */

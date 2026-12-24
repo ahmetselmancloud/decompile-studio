@@ -1,6 +1,7 @@
 // Decompile Studio — rea-core.exe (Rust) köprüsü.
 // Her çağrı spawnGuardedProcess ile bellek/süre tavanı altında ayrı süreçte çalışır.
 
+import path from "node:path";
 import { locateReaCore, resolveReaCore, spawnGuardedProcess } from "./workerGuard.js";
 
 const LINE_LIMIT = 1024 * 1024;
@@ -58,6 +59,7 @@ export async function indexModuleL2({
 }) {
   const args = [
     ...["index-l2", filePath, "--db", dbPath, "--module-id", String(moduleId)],
+    ...["--lib-db", path.join(path.dirname(dbPath), "libhash.db")],
     ...["--max-code-mb", String(maxCodeMb), "--stage", stage],
   ];
   if (maxStrings) args.push("--max-strings", String(maxStrings));

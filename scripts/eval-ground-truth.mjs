@@ -13,6 +13,8 @@ import { AgentOrchestrator } from "../backend/agentOrchestrator.js";
 import { BinaryIndexStore } from "../backend/binaryIndexStore.js";
 import { CodeEvidenceStore } from "../backend/codeExtractor.js";
 import { rejectedClaims, runFiveEvidenceGates } from "../backend/evidenceGates.js";
+import { cardsFor, cardText } from "../backend/functionCards.js";
+import { hybridRetrieve } from "../backend/hybridRetrieval.js";
 import { inspectPe } from "../backend/reaCoreBridge.js";
 import { TargetSession } from "../backend/targetResolver.js";
 import { resolveReaCore, spawnGuardedProcess } from "../backend/workerGuard.js";
@@ -93,6 +95,41 @@ function buildAnswerKey(pe, db) {
     }
   }
   return { exports, calls, strings, constants, image };
+}
+
+/**
+ * Recall@10: cevap metninin tamamı değil, içinden seçilen iki kelime sorulur (kullanıcı metni tam hatırlamaz).
+ * `card` kanalı, uygulamada kapalı duran anlamsal kanalın adayıdır: sorgu, fonksiyon kartlarının metniyle karşılaştırılır.
+ */
+async function measureRecall({ key, store, moduleId, count = 60 }) {
+  const words = (value) => [...new Set(value.toLowerCase().match(/[a-z]{4,}/g) || [])].sort((a, b) => b.length - a.length).slice(0, 2);
+  const pool = sorted(key.strings).filter(([value, fns]) => fns.size <= 3 && words(value).length === 2);
+  const questions = sample(pool, Math.min(count, pool.length)).map(([value, fns]) => ({ query: words(value).reverse().join(" "), fns }));
+
+  const rvas = store.queryAllFunctionRvas(moduleId);
+  const docs = [];
+  for (let i = 0; i < rvas.length; i += 400) {
+    for (const [rva, card] of cardsFor(store, moduleId, rvas.slice(i, i + 400), { maxNodes: 20_000 })) docs.push([rva, cardText(card).toLowerCase()]);
+  }
+  const byCards = (query) => {
+    const terms = query.split(" ").map((t) => [t, Math.log(1 + docs.length / (1 + docs.filter(([, d]) => d.includes(t)).length))]);
+    return docs
+      .map(([rva, text]) => [rva, terms.reduce((sum, [t, idf]) => sum + (text.includes(t) ? idf : 0), 0)])
+      .filter(([, score]) => score > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 100)
+      .map(([rva]) => rva);
+  };
+  const run = async (semanticRank) => {
+    let hits = 0;
+    for (const { query, fns } of questions) {
+      const { candidates } = await hybridRetrieve({ indexStore: store, moduleId, query, limit: 10, semanticRank });
+      if (candidates.some((c) => fns.has(c.rva))) hits++;
+    }
+    return Math.round((hits / questions.length) * 1000) / 10;
+  };
+  const [base, withCards] = [await run(null), await run(byCards)];
+  return { soru: questions.length, ucKanal: base, kartKanaliyla: withCards, fark: Math.round((withCards - base) * 10) / 10, karar: withCards - base >= 10 ? "aç" : "kapalı kalsın" };
 }
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rea-eval-"));
@@ -223,6 +260,7 @@ try {
     };
   };
 
+  const recall = await measureRecall({ key, store, moduleId });
   const mb = (bytes) => Math.round(bytes / 1024 ** 2);
   const inspectRun = await spawnGuardedProcess(resolveReaCore(), ["inspect-pe", file], { timeoutMs: 30_000, useJobObject: true });
   const report = {
@@ -231,6 +269,8 @@ try {
     cevapAnahtari: path.basename(objdump),
     toplam: tally(results),
     tur: Object.fromEntries([...new Set(results.map((r) => r.kind))].map((k) => [k, tally(results.filter((r) => r.kind === k))])),
+    recall10: recall,
+    kutuphaneEtiketi: indexed.libraryFunctions,
     tepeBellekMb: {
       "node (uygulama katmanı)": mb(process.resourceUsage().maxRSS * 1024),
       "rea-core index-l2": mb(indexed.peakMemoryBytes),

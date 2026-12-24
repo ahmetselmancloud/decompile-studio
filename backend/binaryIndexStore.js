@@ -10,7 +10,10 @@ import { DecompileCache } from "./decompileCache.js";
 import { isCorruptError, isIntact, removeDb, wasClosedUncleanly } from "./sqliteFiles.js";
 
 export const DEFAULT_INDEX_DIR = path.join(WORKSPACE_DIR, "index");
-const SCHEMA_VERSION = 3;
+// native/rea-core/src/index.rs aynı sürümü bekler; ikisi birlikte değişir.
+const SCHEMA_VERSION = 4;
+/** Modülün `functions.rva` sütunundaki adresin anlamı. */
+export const ADDR_KINDS = Object.freeze(["rva", "il_token", "dex_method", "hbc_fn", "js_offset", "snapshot"]);
 
 const FTS_FULL_LIMIT = 50_000;
 const LIKE_CAP = 10_000;
@@ -66,6 +69,7 @@ function toExplorerItem(row) {
     size: row.size,
     name: row.name,
     nameSource: row.name_source,
+    ...(row.lib_match && { lib: parseJson(row.lib_match, null) }),
     isExternal,
     displayLabel: isExternal
       ? `[Harici DLL] ${row.name} (EXTERNAL:${row.name.replace("::", "!")})`
@@ -116,6 +120,29 @@ export class BinaryIndexStore {
       fs.rmSync(marker, { force: true });
     }
     this.#openFile(file);
+  }
+
+  /** Kullanıcının onayladığı adlar sonuçlarda görünür; ajan önerileri kanıt sayılmasın diye burada yer almaz. */
+  annotations = null;
+
+  #confirmedNames(moduleId, rvas) {
+    const fingerprint = this.annotations && rvas.length ? this.getModuleById(moduleId)?.quickFingerprint : null;
+    if (!fingerprint) return null;
+    const names = this.annotations.names(fingerprint, rvas);
+    return names.size ? names : null;
+  }
+
+  /** `rows` içindeki adların yerine onaylı adları koyar. */
+  #applyNames(moduleId, rows, rvaKey, nameKey = "name") {
+    const names = this.#confirmedNames(moduleId, rows.map((r) => r[rvaKey]));
+    if (names) {
+      for (const row of rows) {
+        const a = names.get(row[rvaKey]);
+        // İçe aktarılan ad gerçek sembolün önüne geçmez.
+        if (a?.status === "confirmed" && (a.author !== "import" || !row[nameKey] || row[nameKey].startsWith("sub_"))) row[nameKey] = a.name;
+      }
+    }
+    return rows;
   }
 
   /** Bozulma hatasından sonra dosya bir sonraki açılışta denetlenir. */
@@ -325,7 +352,30 @@ export class BinaryIndexStore {
         `);
         this.#createFts("strings", "value");
         this.#createFts("functions", "name");
-        this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+        this.#db.exec("PRAGMA user_version = 3");
+      });
+    }
+    if (version < 4) {
+      // L1 korunur; L2, kütüphane etiketleri için arka planda bir kez yeniden taranır.
+      this.#tx(() => {
+        this.#db.exec(`
+          ALTER TABLE modules ADD COLUMN addr_kind TEXT NOT NULL DEFAULT 'rva';
+          CREATE TABLE xedges (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            src_module INTEGER NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
+            src_addr INTEGER NOT NULL,
+            dst_module INTEGER NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
+            dst_addr INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            confidence REAL NOT NULL DEFAULT 1.0,
+            evidence_json TEXT NOT NULL DEFAULT '{}'
+          );
+          CREATE INDEX IF NOT EXISTS idx_strings_rva ON strings (module_id, rva);
+          UPDATE modules SET stage_l2 = 0;
+          CREATE INDEX idx_xedge_src ON xedges (src_module, src_addr);
+          CREATE INDEX idx_xedge_dst ON xedges (dst_module, dst_addr);
+          PRAGMA user_version = ${SCHEMA_VERSION};
+        `);
       });
     }
     const exists = this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
@@ -409,6 +459,8 @@ export class BinaryIndexStore {
   }
 
   upsertModule(meta) {
+    const addrKind = meta.addrKind ?? "rva";
+    if (!ADDR_KINDS.includes(addrKind)) throw new Error(`geçersiz adres türü: ${addrKind}`);
     const fp = text(meta.quickFingerprint);
     const old = this.getModuleByPath(meta.path);
     if (old && fp && old.quickFingerprint === fp && old.stageL1 === 1) {
@@ -418,15 +470,15 @@ export class BinaryIndexStore {
       this.#stmt(
         `INSERT INTO modules (
            path, display_name, format, arch, is64, image_base, file_size, mtime_ms,
-           quick_fingerprint, packed_likely, stage_l0, pdata_coverage, limitations_json, updated_at
-         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           quick_fingerprint, packed_likely, stage_l0, pdata_coverage, limitations_json, updated_at, addr_kind
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(path) DO UPDATE SET
            display_name=excluded.display_name, format=excluded.format, arch=excluded.arch,
            is64=excluded.is64, image_base=excluded.image_base, file_size=excluded.file_size,
            mtime_ms=excluded.mtime_ms, quick_fingerprint=excluded.quick_fingerprint,
            packed_likely=excluded.packed_likely, stage_l0=excluded.stage_l0,
            pdata_coverage=excluded.pdata_coverage, limitations_json=excluded.limitations_json,
-           updated_at=excluded.updated_at, stage_l1=0, stage_l2=0,
+           updated_at=excluded.updated_at, addr_kind=excluded.addr_kind, stage_l1=0, stage_l2=0,
            l2_code_ratio=0, l2_string_ratio=0,
            function_count=0, named_count=0, external_count=0`,
       ).run(
@@ -444,6 +496,7 @@ export class BinaryIndexStore {
         num(meta.pdataCoverage),
         JSON.stringify(Array.isArray(meta.limitations) ? meta.limitations : []),
         now(),
+        addrKind,
       );
     });
     const mod = this.getModuleByPath(meta.path);
@@ -589,6 +642,31 @@ export class BinaryIndexStore {
   }
 
   queryExplorerItems({ moduleId, query = "", offset = 0, limit = 150, filter = "all" } = {}) {
+    // Kullanıcının verdiği adla eşleşenler indekste eski adıyla durur; listenin başına eklenir.
+    const renamed = this.#renamedMatches(moduleId, query);
+    if (renamed.length) {
+      const start = Math.max(0, num(offset));
+      const head = renamed.slice(start, start + limit);
+      const rest = this.#queryItems({ moduleId, query, filter, offset: Math.max(0, start - renamed.length), limit: Math.max(1, limit - head.length) });
+      const items = [...head, ...(head.length < limit ? rest.items : [])];
+      const total = rest.total + renamed.length;
+      return { ...rest, items, total, offset: start, limit, hasMore: start + items.length < total };
+    }
+    return this.#queryItems({ moduleId, query, offset, limit, filter });
+  }
+
+  #renamedMatches(moduleId, query) {
+    const q = cleanQuery(query);
+    const fingerprint = q && this.annotations ? this.getModuleById(moduleId)?.quickFingerprint : null;
+    if (!fingerprint) return [];
+    const hits = this.annotations.search(fingerprint, q, 50).filter((a) => a.kind === "name" && a.status === "confirmed");
+    return hits.flatMap((a) => {
+      const row = this.#stmt("SELECT * FROM functions WHERE module_id = ? AND rva = ? LIMIT 1").get(moduleId, a.rva);
+      return row && !row.name.toLowerCase().includes(q.toLowerCase()) ? this.#applyNames(moduleId, [row], "rva").map(toExplorerItem) : [];
+    });
+  }
+
+  #queryItems({ moduleId, query, offset, limit, filter }) {
     const page = clampPage(offset, limit, 150);
     const q = cleanQuery(query);
     const mod = this.getModuleById(moduleId);
@@ -676,7 +754,7 @@ export class BinaryIndexStore {
     }
 
     return {
-      items: result.rows.map(toExplorerItem),
+      items: this.#applyNames(moduleId, result.rows, "rva").map(toExplorerItem),
       total: result.total,
       offset: page.offset,
       limit: page.limit,
@@ -747,11 +825,23 @@ export class BinaryIndexStore {
     };
   }
 
+  /** Kelimelerin hepsini birden içeren metinler (sıra önemsiz). */
+  searchStringsAll({ moduleId, words, limit = 40 }) {
+    const list = words.map(cleanQuery).filter((w) => w.length >= 3);
+    if (!list.length || !this.#hasStringsFts) return [];
+    return this.#db
+      .prepare(
+        `SELECT s.* FROM strings_fts ft JOIN strings s ON s.id = ft.rowid
+          WHERE ft.strings_fts MATCH ? AND s.module_id = ? ${list.map(() => "AND LOWER(s.value) LIKE LOWER(?) ESCAPE '\\'").join(" ")} ORDER BY s.id LIMIT ?`,
+      )
+      .all(list.map(trigramMatch).join(" AND "), moduleId, ...list.map(likePattern), limit);
+  }
+
   getModuleCoverage(moduleId) {
     const m = this.getModuleById(moduleId);
     if (!m) return null;
     const pctVal = m.pdataCoverage > 0 ? Math.round(m.pdataCoverage * (m.pdataCoverage <= 1 ? 100 : 1)) : 0;
-    const pctPart = pctVal > 0 ? ` · %${pctVal} .pdata` : "";
+    const pctPart = pctVal > 0 ? ` · %${pctVal} ${m.format === "elf" ? ".eh_frame" : ".pdata"}` : "";
     const packPart = m.packedLikely ? " (paketli)" : "";
     const stages = this.#stmt(
       "SELECT stage, status, progress, detail FROM stage_progress WHERE module_id = ? ORDER BY stage",
@@ -829,6 +919,67 @@ export class BinaryIndexStore {
     );
   }
 
+  getFunction(moduleId, rva) {
+    const row = this.#stmt("SELECT * FROM functions WHERE module_id = ? AND rva = ? LIMIT 1").get(moduleId, Number(rva));
+    if (!row) return null;
+    const indexName = row.name;
+    this.#applyNames(moduleId, [row], "rva");
+    return { ...toExplorerItem(row), indexName, bodyHash: row.body_hash };
+  }
+
+  queryAllFunctionRvas(moduleId) {
+    return this.#stmt("SELECT rva FROM functions WHERE module_id = ? AND is_external = 0 ORDER BY rva").all(moduleId).map((r) => r.rva);
+  }
+
+  /** RVA → `{ lib, layer, confidence }`; yalnızca tek kütüphaneye bağlanan fonksiyonlar döner. */
+  getLibMatches(moduleId, rvas) {
+    const list = [...new Set(rvas.map(Number))];
+    const out = new Map();
+    for (let i = 0; i < list.length; i += 500) {
+      const part = list.slice(i, i + 500);
+      const rows = this.#db
+        .prepare(`SELECT rva, lib_match FROM functions WHERE module_id = ? AND lib_match IS NOT NULL AND rva IN (${part.map(() => "?").join(",")})`)
+        .all(moduleId, ...part);
+      for (const row of rows) {
+        const match = parseJson(row.lib_match, null);
+        if (match?.lib) out.set(row.rva, match);
+      }
+    }
+    return out;
+  }
+
+  /** Fonksiyonun kullandığı metinler; kart ve XREF çekmecesi için. */
+  getFunctionStrings(moduleId, rva, limit = 20) {
+    const refs = this.listEdges(moduleId, rva, { direction: "from", limit: 1000 }).filter((e) => e.kind === "string_xref");
+    const rvas = [...new Set(refs.map((e) => e.dstRva))].slice(0, limit);
+    if (!rvas.length) return [];
+    return this.#db
+      .prepare(`SELECT DISTINCT rva, value FROM strings WHERE module_id = ? AND rva IN (${rvas.map(() => "?").join(",")}) ORDER BY rva`)
+      .all(moduleId, ...rvas);
+  }
+
+  /** Kodun okuduğu veya içe aktarma yuvası olan bir adres mi? */
+  isKnownData(moduleId, rva) {
+    return Boolean(
+      this.#stmt(
+        `SELECT 1 AS ok WHERE EXISTS (SELECT 1 FROM edges_in WHERE module_id = ?1 AND dst_rva = ?2)
+            OR EXISTS (SELECT 1 FROM links WHERE module_id = ?1 AND iat_rva = ?2 AND iat_rva > 0)`,
+      ).get(moduleId, Number(rva)),
+    );
+  }
+
+  /** Tam adla fonksiyon; metin indeksini kullanır, büyük modülde tabloyu taramaz. İndekste yoksa null. */
+  findByName(moduleId, name) {
+    const match = name.length >= 3 && this.#hasFunctionsFts ? trigramMatch(name) : null;
+    if (!match) return null;
+    return (
+      this.#stmt(
+        `SELECT f.rva FROM functions_fts ft JOIN functions f ON f.id = ft.rowid
+          WHERE ft.functions_fts MATCH ? AND f.module_id = ? AND LOWER(f.name) = LOWER(?) AND f.is_external = 0 LIMIT 1`,
+      ).get(match, moduleId, name)?.rva ?? null
+    );
+  }
+
   /** "0x…", "sub_…", fonksiyon adı veya "dll::api" → RVA (içe aktarmalarda IAT yuvası). Sanal adresler RVA'ya çevrilir. */
   resolveRva(moduleId, token) {
     const s = String(token ?? "").trim().replace(/^EXTERNAL:([^!]+)!/i, "$1::");
@@ -839,10 +990,13 @@ export class BinaryIndexStore {
       const isVa = base > 0 && value >= base && (value > 0xffffffff || !this.hasFunctionRva(moduleId, value));
       return isVa ? value - base : value;
     }
-    const row = this.#stmt(
-      "SELECT rva FROM functions WHERE module_id = ? AND LOWER(name) = LOWER(?) AND is_external = 0 LIMIT 1",
-    ).get(moduleId, s);
-    if (row) return row.rva;
+    const row =
+      this.findByName(moduleId, s) ??
+      this.#stmt("SELECT rva FROM functions WHERE module_id = ? AND LOWER(name) = LOWER(?) AND is_external = 0 LIMIT 1").get(moduleId, s)?.rva;
+    if (row != null) return row;
+    const fingerprint = this.annotations && s ? this.getModuleById(moduleId)?.quickFingerprint : null;
+    const given = fingerprint && this.annotations.search(fingerprint, s, 20).find((a) => a.kind === "name" && a.status === "confirmed" && a.value.toLowerCase() === s.toLowerCase());
+    if (given) return given.rva;
     // İçe aktarılan API adı: çağrı kenarları IAT yuvasını hedefler.
     const [symbol, dll = null] = s.split("::").reverse();
     return (
@@ -869,7 +1023,8 @@ export class BinaryIndexStore {
   }
 
   /** Adresi içeren fonksiyonun RVA'sı; soğuk parçalar (fragments) ana fonksiyona bağlanır. */
-  findContainingFunctionRva(moduleId, rva) {
+  findContainingFunctionRva(moduleId, address) {
+    const rva = Number(address);
     const fragment = this.#stmt(
       "SELECT end_rva, parent_rva AS owner FROM fragments WHERE module_id = ? AND begin_rva <= ? ORDER BY begin_rva DESC LIMIT 1",
     ).get(moduleId, rva);
@@ -884,7 +1039,7 @@ export class BinaryIndexStore {
   listEdges(moduleId, rva, { direction = "to", limit = 200 } = {}) {
     const [table, key, other, order] =
       direction === "from" ? ["edges", "src_rva", "dst_rva", "e.id"] : ["edges_in", "dst_rva", "src_rva", "e.kind, e.src_rva"];
-    return this.#stmt(
+    const rows = this.#stmt(
       `SELECT e.src_rva AS srcRva, e.dst_rva AS dstRva, e.kind, e.confidence, e.site_rva AS siteRva,
               COALESCE(
                 (SELECT name FROM functions f WHERE f.module_id = e.module_id AND f.rva = e.${other} AND f.is_external = 0 LIMIT 1),
@@ -893,6 +1048,130 @@ export class BinaryIndexStore {
               ) AS name
          FROM ${table} e WHERE e.module_id = ? AND e.${key} = ? ORDER BY ${order} LIMIT ?`,
     ).all(moduleId, rva, Math.min(1000, Math.max(1, num(limit, 200))));
+    return this.#applyNames(moduleId, rows, direction === "from" ? "dstRva" : "srcRva");
+  }
+
+  /** Farklı çağıran fonksiyon sayısı; `listEdges` sınırına takılan merkez fonksiyonlar için. */
+  countCallers(moduleId, rva) {
+    return this.#stmt("SELECT COUNT(DISTINCT src_rva) AS n FROM edges_in WHERE module_id = ? AND dst_rva = ?").get(moduleId, Number(rva)).n;
+  }
+
+  /** Verilen gövde özetlerini taşıyan fonksiyonlar: sürüm değişince notları yeni adrese taşımak için. */
+  rvasByBodyHash(moduleId, hashes) {
+    const out = new Map();
+    const list = [...new Set(hashes.filter(Boolean))];
+    for (let i = 0; i < list.length; i += 500) {
+      const part = list.slice(i, i + 500);
+      const rows = this.#db
+        .prepare(`SELECT rva, body_hash AS hash FROM functions WHERE module_id = ? AND body_hash IN (${part.map(() => "?").join(",")})`)
+        .all(moduleId, ...part);
+      for (const { rva, hash } of rows) out.set(hash, [...(out.get(hash) ?? []), rva]);
+    }
+    return out;
+  }
+
+  /** Başka sürümün indeks dosyasında aynı gövdeyi taşıyan fonksiyonlar; dosya yoksa veya okunamazsa null. */
+  rvasByBodyHashIn(fingerprint, oldFingerprint, hashes) {
+    const file = path.join(path.dirname(this.dbPath), path.basename(this.dbPath).replace(fingerprint, oldFingerprint));
+    if (file === this.dbPath || !fs.existsSync(file)) return null;
+    let db;
+    try {
+      db = new DatabaseSync(file, { readOnly: true });
+      const out = new Map();
+      const list = [...new Set(hashes.filter(Boolean))];
+      for (let i = 0; i < list.length; i += 500) {
+        const part = list.slice(i, i + 500);
+        const rows = db
+          .prepare(`SELECT f.rva, f.body_hash AS hash FROM functions f JOIN modules m ON m.id = f.module_id WHERE m.quick_fingerprint = ? AND f.body_hash IN (${part.map(() => "?").join(",")})`)
+          .all(oldFingerprint, ...part);
+        for (const { rva, hash } of rows) out.set(hash, [...(out.get(hash) ?? []), rva]);
+      }
+      return out.size ? out : null;
+    } catch {
+      return null;
+    } finally {
+      db?.close();
+    }
+  }
+
+  /** Ghidra FID/PDB adları: yalnızca adı bilinmeyen (sub_…) fonksiyonlara yazılır; kaç ad eklendiği döner. */
+  applySymbolNames(moduleId, symbols) {
+    const find = this.#stmt("SELECT id, name FROM functions WHERE module_id = ? AND rva = ? AND is_external = 0 AND name LIKE 'sub\\_%' ESCAPE '\\'");
+    const update = this.#stmt("UPDATE functions SET name = ?, name_source = 'ghidra', sort_rank = 1 WHERE id = ?");
+    const fts = this.#hasFunctionsFts && {
+      indexed: this.#stmt("SELECT 1 FROM functions_fts_docsize WHERE id = ?"),
+      remove: this.#stmt("INSERT INTO functions_fts (functions_fts, rowid, name) VALUES ('delete', ?, ?)"),
+      add: this.#stmt("INSERT INTO functions_fts (rowid, name) VALUES (?, ?)"),
+    };
+    let count = 0;
+    this.#batch(symbols, 50_000, ({ address, name }) => {
+      if (!name || /^(?:FUN_|sub_|fcn[._]|thunk_FUN_|LAB_|entry$)/i.test(name)) return;
+      const row = find.get(moduleId, this.resolveRva(moduleId, address));
+      if (!row) return;
+      if (fts && fts.indexed.get(row.id)) fts.remove.run(row.id, row.name);
+      update.run(name, row.id);
+      fts?.add?.run(row.id, name);
+      count++;
+    });
+    if (count) this.#stmt("UPDATE modules SET named_count = named_count + ? WHERE id = ?").run(count, moduleId);
+    return count;
+  }
+
+  replaceFragmentsBatch(moduleId, fragments) {
+    this.#tx(() => this.#stmt("DELETE FROM fragments WHERE module_id = ?").run(moduleId));
+    const ins = this.#stmt("INSERT OR REPLACE INTO fragments (module_id, begin_rva, end_rva, parent_rva) VALUES (?,?,?,?)");
+    this.#batch(fragments, 50_000, (f) => ins.run(moduleId, f.beginRva, f.endRva, f.parentRva));
+  }
+
+  /** Node tarafında taranan (ELF, .NET, DEX) modülün L2 sonucunu kapatır. */
+  finishL2(moduleId, { codeRatio, stringRatio, limitations = [] }) {
+    this.#stmt("UPDATE modules SET stage_l2 = 1, l2_code_ratio = ?, l2_string_ratio = ?, limitations_json = ?, updated_at = ? WHERE id = ?").run(
+      codeRatio, stringRatio, JSON.stringify(limitations), now(), moduleId,
+    );
+    this.setStageProgress(moduleId, "L2", "done", 1, "");
+  }
+
+  /** Modüller arası kenarlar (JNI, P/Invoke). `src` modülünün eski kenarlarının yerine geçer. */
+  replaceXEdgesBatch(srcModuleId, edges, { batchSize = 50_000 } = {}) {
+    this.#tx(() => this.#stmt("DELETE FROM xedges WHERE src_module = ?").run(srcModuleId));
+    const ins = this.#stmt(
+      "INSERT INTO xedges (src_module, src_addr, dst_module, dst_addr, kind, confidence, evidence_json) VALUES (?,?,?,?,?,?,?)",
+    );
+    this.#batch(edges, batchSize, (e) =>
+      ins.run(srcModuleId, num(e.srcAddr), e.dstModule, num(e.dstAddr), text(e.kind), num(e.confidence, 1), JSON.stringify(e.evidence ?? {})),
+    );
+  }
+
+  listXEdges(moduleId, { addr = null, direction = "from", limit = 200 } = {}) {
+    const [mod, at] = direction === "from" ? ["src_module", "src_addr"] : ["dst_module", "dst_addr"];
+    return this.#stmt(
+      `SELECT src_module AS srcModule, src_addr AS srcAddr, dst_module AS dstModule, dst_addr AS dstAddr, kind, confidence, evidence_json
+         FROM xedges WHERE ${mod} = ?1 AND (?2 IS NULL OR ${at} = ?2) ORDER BY id LIMIT ?3`,
+    )
+      .all(moduleId, addr, Math.min(1000, Math.max(1, num(limit, 200))))
+      .map(({ evidence_json, ...edge }) => ({ ...edge, evidence: parseJson(evidence_json, {}) }));
+  }
+
+  /** Kanıt kapılarının arayacağı modüller: hedefin kendisi ve kenarla bağlı olduğu modüller. */
+  getLinkedModules(moduleId) {
+    return this.#stmt(
+      `SELECT id AS moduleId, addr_kind AS addrKind FROM modules WHERE id = ?1
+         OR id IN (SELECT dst_module FROM xedges WHERE src_module = ?1)
+         OR id IN (SELECT src_module FROM xedges WHERE dst_module = ?1)`,
+    ).all(moduleId);
+  }
+
+  /** `a` → `b` modüller arası kenarı var mı? Adlar iki uçta kendi modülünde çözülür. */
+  hasCrossEdge(moduleIds, a, b) {
+    return moduleIds.some((src) => {
+      const srcAddr = this.resolveRva(src, a);
+      return (
+        srcAddr != null &&
+        this.listXEdges(src, { addr: srcAddr, limit: 1000 }).some(
+          (e) => e.evidence.symbol === b || (e.dstAddr > 0 && this.resolveRva(e.dstModule, b) === e.dstAddr),
+        )
+      );
+    });
   }
 
   countRows(moduleId, table) {
@@ -933,7 +1212,7 @@ export class BinaryIndexStore {
           LIMIT ?`,
       )
       .all(moduleId, ...rvas, safeLimit);
-    return rows;
+    return this.#applyNames(moduleId, rows, "srcRva", "fnName");
   }
 
   getNeighbors2Hop(moduleId, seedRvas = [], { maxHops = 2, maxNodes = 500 } = {}) {
@@ -951,7 +1230,7 @@ export class BinaryIndexStore {
     const inDegStmt = this.#stmt(
       "SELECT COUNT(*) AS n FROM edges_in WHERE module_id = ? AND dst_rva = ? AND kind IN ('call_direct','tail_call')",
     );
-    const fnNameStmt = this.#stmt("SELECT name FROM functions WHERE module_id = ? AND rva = ? LIMIT 1");
+    const fnNameStmt = this.#stmt("SELECT name, lib_match FROM functions WHERE module_id = ? AND rva = ? LIMIT 1");
 
     for (let hop = 1; hop <= Math.min(3, maxHops) && frontier.length > 0 && results.length < maxNodes; hop++) {
       const nextFrontier = [];
@@ -972,13 +1251,14 @@ export class BinaryIndexStore {
             inDegree,
             kind: row.kind,
           });
-          nextFrontier.push(nb);
+          // Kütüphane içine doğru genişlemek uygulama koduna yer bırakmaz; düğüm kalır, komşuları açılmaz.
+          if (!parseJson(fnRow?.lib_match, null)?.lib) nextFrontier.push(nb);
           if (results.length >= maxNodes) break;
         }
       }
       frontier = nextFrontier;
     }
-    return results;
+    return this.#applyNames(moduleId, results, "rva");
   }
 
   close() {

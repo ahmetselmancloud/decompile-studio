@@ -10,11 +10,18 @@ import {
   state,
   subscribe,
 } from "./store.js";
+import { initNavigation, goTo, linkify, canNavigate, resetTrail } from "./lib/navigation.js";
 import { initAdbTab } from "./tabs/adb.js";
+import { initCodeViewer, paintCode } from "./tabs/codeViewer.js";
 import { initConflictsTab } from "./tabs/conflicts.js";
+import { initExplorer, resetExplorer } from "./tabs/explorer.js";
+import { initLocalGraph } from "./tabs/localGraph.js";
 import { initObservationsTab } from "./tabs/observations.js";
+import { initPalette } from "./tabs/palette.js";
+import { initPrivacy } from "./tabs/privacy.js";
 import { initQuestionsTab } from "./tabs/questions.js";
 import { initTimelineTab } from "./tabs/timeline.js";
+import { initXrefDrawer, openXrefs } from "./tabs/xrefDrawer.js";
 
 setLanguage(new URLSearchParams(location.search).get("lang"));
 startPageTranslation();
@@ -22,8 +29,6 @@ const viewerPlaceholder = document.getElementById("viewerCode"); // kod alanı s
 viewerPlaceholder.textContent = tr(viewerPlaceholder.textContent);
 
 const TASK_MODE_KEY = "rea.taskMode";
-
-const EXPLORER_PAGE = 250;
 
 // Elements
 const els = {
@@ -348,6 +353,7 @@ function renderTargetMeta(target) {
 }
 
 function renderActiveTarget(target) {
+  if (target?.path !== state.activeTarget?.path) resetTrail();
   state.activeTarget = target;
   if (!target) {
     els.activeTargetName.textContent = "Henüz hedef seçilmedi";
@@ -355,7 +361,7 @@ function renderActiveTarget(target) {
     renderTargetWarnings([]);
     els.explorerSearch.classList.add("hidden");
     els.targetActionsRow?.classList.add("hidden");
-    els.explorerList.innerHTML = "";
+    resetExplorer();
     return;
   }
 
@@ -366,121 +372,7 @@ function renderActiveTarget(target) {
     target.kind === "native" && target.ghidraStatus !== "ready" && target.ghidraStatus !== "rizin";
   els.targetActionsRow?.classList.toggle("hidden", !showDeepBtn);
   els.explorerSearch.classList.remove("hidden");
-  state.explorerPagedItems = Array.isArray(target.items) ? [...target.items] : [];
-  state.explorerPagedTotal = Number(target.totalItems ?? state.explorerPagedItems.length);
-  state.explorerPagedQuery = "";
-  renderExplorerItems();
-}
-
-let explorerQuerySeq = 0;
-let explorerSearchTimer = null;
-
-async function renderExplorerItems({ more = false } = {}) {
-  const target = state.activeTarget;
-  if (!target) return;
-  const q = els.explorerSearch.value.trim();
-
-  let shown = [];
-  let totalCount = 0;
-  let prevShown = 0;
-
-  if (target.paginated && typeof api.queryTargetItems === "function") {
-    const seq = ++explorerQuerySeq;
-    const isSameQuery = q === (state.explorerPagedQuery || "");
-    const offset = more && isSameQuery ? (state.explorerPagedItems || []).length : 0;
-    prevShown = offset;
-    if (more || !isSameQuery || offset > 0 || (state.explorerPagedItems || []).length === 0) {
-      try {
-        const res = await api.queryTargetItems({ query: q, offset, limit: EXPLORER_PAGE });
-        if (seq !== explorerQuerySeq) return;
-        const pageLabels = res.labels || (res.items || []).map((it) => it.displayLabel || String(it));
-        state.explorerPagedItems =
-          more && isSameQuery ? [...(state.explorerPagedItems || []), ...pageLabels] : pageLabels;
-        state.explorerPagedTotal = Number(res.total ?? state.explorerPagedItems.length);
-        state.explorerPagedQuery = q;
-        if (res.coverage?.summaryText && els.activeTargetMeta) {
-          target.coverage = res.coverage;
-        }
-      } catch {
-        // Fallback to currently loaded items
-      }
-    }
-    shown = state.explorerPagedItems || [];
-    totalCount = state.explorerPagedTotal ?? shown.length;
-  } else {
-    const qLower = q.toLowerCase();
-    const list = (target.items || []).filter((item) => !qLower || String(item).toLowerCase().includes(qLower));
-    state.explorerShown = more ? state.explorerShown + EXPLORER_PAGE : EXPLORER_PAGE;
-    shown = list.slice(0, state.explorerShown);
-    totalCount = list.length;
-    prevShown = more ? state.explorerShown - EXPLORER_PAGE : 0;
-  }
-
-  els.explorerList.innerHTML = "";
-  if (shown.length === 0) {
-    els.explorerList.innerHTML = `<div class="empty-note">Eşleşen öğe bulunamadı.</div>`;
-    return;
-  }
-
-  const frag = document.createDocumentFragment();
-  for (const item of shown) {
-    const div = document.createElement("div");
-    div.className = "explorer-item";
-    div.title = `${item}\n(Tıkla: Sınıf / Fonksiyon kodunu çıkar)`;
-    div.addEventListener("click", () => handleInspectDirect(item));
-
-    const tagMatch = String(item).match(/^\[([^\]]+)\]\s*(.*)$/);
-    if (tagMatch) {
-      const tag = tagMatch[1];
-      const name = tagMatch[2];
-      const badge = document.createElement("span");
-      badge.className = "explorer-badge" + (tag.includes("Harici") ? " dll-external" : "");
-      badge.textContent = tag;
-      const nameSpan = document.createElement("div");
-      nameSpan.className = "explorer-name";
-      nameSpan.textContent = name;
-      div.appendChild(badge);
-      div.appendChild(nameSpan);
-    } else {
-      div.textContent = item;
-    }
-    frag.appendChild(div);
-  }
-
-  if (totalCount > shown.length) {
-    const moreBtn = document.createElement("button");
-    moreBtn.type = "button";
-    moreBtn.className = "explorer-more";
-    moreBtn.setAttribute(
-      "aria-label",
-      `Daha fazla göster, ${shown.length} / ${totalCount} öğe gösteriliyor`,
-    );
-    const label = document.createElement("span");
-    label.textContent = "Daha fazla göster";
-    const count = document.createElement("span");
-    count.className = "explorer-more-count";
-    count.textContent = `${shown.length.toLocaleString(locale())} / ${totalCount.toLocaleString(locale())}`;
-    moreBtn.appendChild(label);
-    moreBtn.appendChild(count);
-    moreBtn.addEventListener("click", () => renderExplorerItems({ more: true }));
-    frag.appendChild(moreBtn);
-  } else if (totalCount > EXPLORER_PAGE) {
-    const end = document.createElement("div");
-    end.className = "explorer-end";
-    end.textContent = `${totalCount.toLocaleString(locale())} öğenin tamamı gösteriliyor`;
-    frag.appendChild(end);
-  }
-
-  els.explorerList.appendChild(frag);
-
-  if (more && shown.length > prevShown) {
-    const firstNew = els.explorerList.children[prevShown];
-    if (firstNew) {
-      const listRect = els.explorerList.getBoundingClientRect();
-      const itemRect = firstNew.getBoundingClientRect();
-      els.explorerList.scrollTop += itemRect.top - listRect.top - 4;
-    }
-  }
+  resetExplorer();
 }
 
 async function handleInspectDirect(item) {
@@ -652,6 +544,8 @@ function renderEvidencePanel() {
         })
         .join("")
     : `<div class="empty-note">Henüz iddia yok. Kanıtsız iddialar “Doğrulanamadı” olarak kalır.</div>`;
+  linkify(els.evidenceList);
+  linkify(els.claimsList);
 }
 
 subscribe("evidenceItems", renderEvidencePanel);
@@ -671,6 +565,13 @@ initQuestionsTab();
 initConflictsTab();
 initTimelineTab();
 initAdbTab({ showTargetProgress, renderActiveTarget, showEvidenceTab });
+initNavigation();
+initExplorer({ onInspect: handleInspectDirect });
+initCodeViewer();
+initXrefDrawer();
+initLocalGraph();
+initPalette({ onInspect: handleInspectDirect });
+initPrivacy();
 
 function populateClaimEvidencePicker() {
   if (!els.claimEvidencePicker) return;
@@ -1169,15 +1070,6 @@ els.btnScanRunning.addEventListener("click", async () => {
   }
 });
 
-els.explorerSearch.addEventListener("input", () => {
-  if (state.activeTarget?.paginated) {
-    clearTimeout(explorerSearchTimer);
-    explorerSearchTimer = setTimeout(() => renderExplorerItems(), 120);
-  } else {
-    renderExplorerItems();
-  }
-});
-
 // Chat & Agent Streaming
 let activeAssistantMsg = null;
 let renderScheduled = false;
@@ -1538,6 +1430,7 @@ async function sendChatMessage(customPrompt = null, { forceChat = false } = {}) 
       activeAssistantMsg.activitySummaryMeta.textContent = activityMetaText(activeAssistantMsg);
       activeAssistantMsg.bodyEl.innerHTML = renderMarkdown(activeAssistantMsg.rawText || "");
       await enhanceCodeBlocksInContainer(activeAssistantMsg.bodyEl);
+      await linkify(activeAssistantMsg.bodyEl);
       state.lastActivitySummary = buildActivitySummary(activeAssistantMsg);
     }
     activeAssistantMsg = null;
@@ -1820,11 +1713,25 @@ async function selectCodeArtifact(itemId) {
   state.selectedCodeId = itemId;
   renderCodeList();
   const item = state.codeItems.find((i) => i.id === itemId);
-  setState({ currentAddress: item?.meta?.rvas?.[0] ?? null });
-  if (!item) return;
+  if (!item) return setState({ currentInfo: null, viewerItem: null, currentAddress: null });
+  // Görüntüleyicinin ürettiği kayıt adresinden yeniden açılır; ajanın çıkardığı metin olduğu gibi gösterilir.
+  const rva = item.meta?.rvas?.[0] != null ? Number(item.meta.rvas[0]) : null;
+  if (item.meta?.origin === "viewer") {
+    enableCodeActions(item);
+    if (await goTo(rva)) return;
+  }
+  const info = rva != null && canNavigate() ? await api.workbench("info", { address: rva }).catch(() => null) : null;
+  if (state.selectedCodeId !== itemId) return;
+  setState({ currentInfo: info, viewerItem: item, currentAddress: info?.address ?? null });
 
   els.viewerTitle.textContent = item.title;
   els.viewerSource.textContent = `${item.source} · ${item.language}`;
+  enableCodeActions(item);
+  await paintCode(item.code, item.language);
+  linkify(els.viewerCode);
+}
+
+function enableCodeActions(item) {
   els.btnCopySelected.disabled = false;
   els.btnToggleBasketSelected.disabled = false;
   els.btnExplainSelected.disabled = false;
@@ -1834,10 +1741,25 @@ async function selectCodeArtifact(itemId) {
   els.btnToggleBasketSelected.textContent = state.basketIds.includes(item.id)
     ? "Sepetten Çıkar"
     : "Sepete Ekle";
-
-  const highlighted = await api.highlightCode(item.code, item.language);
-  els.viewerCode.innerHTML = highlighted;
 }
+
+/** Adres görünümündeki fonksiyonun kendi kod kaydı; başka bir kayıt açıksa null. */
+function ownArtifact() {
+  if (!state.currentInfo || state.viewerItem) return null;
+  return state.codeItems.find((i) => i.meta?.origin === "viewer" && Number(i.meta.rvas[0]) === state.currentInfo.fnRva) ?? null;
+}
+
+/** Düğmeler hep ekrandaki fonksiyona ait olsun: kodu henüz yoksa kopyalama ve açıklama kapalı kalır. */
+function syncOwnArtifact() {
+  if (!state.currentInfo || state.viewerItem) return;
+  const item = ownArtifact();
+  state.selectedCodeId = item?.id ?? null;
+  renderCodeList();
+  if (item) return enableCodeActions(item);
+  for (const b of [els.btnCopySelected, els.btnToggleBasketSelected, els.btnExplainSelected, els.btnRunFlow, els.btnExtractConsts]) b.disabled = true;
+  els.btnRunXref.disabled = false;
+}
+subscribe("currentAddress", syncOwnArtifact);
 
 // Derin analiz paneli (Faz 3)
 
@@ -1875,6 +1797,7 @@ function renderCallGraph({ root, callers = [], externalFirst = false }) {
 
 if (els.btnRunXref) {
   els.btnRunXref.addEventListener("click", async () => {
+    if (state.currentInfo) return openXrefs();
     const item = selectedArtifact();
     if (!item) return;
     const metaRvas = Array.isArray(item.meta?.rvas) ? item.meta.rvas : [];
@@ -2636,7 +2559,9 @@ api.onEvent("code:updated", (codeState) => {
   state.basketIds = codeState.basketIds || [];
   renderCodeList();
   const selectedExists = state.selectedCodeId && state.codeItems.some((i) => i.id === state.selectedCodeId);
-  if (state.codeItems.length > 0 && (!state.selectedCodeId || state.codeItems.length > prevLen)) {
+  if (ownArtifact() && (state.codeItems.length === prevLen || state.codeItems[0] === ownArtifact())) {
+    syncOwnArtifact(); // görünüm zaten doğru; yalnızca liste ve düğmeler yenilenir
+  } else if (state.codeItems.length > 0 && (!state.selectedCodeId || state.codeItems.length > prevLen)) {
     selectCodeArtifact(state.codeItems[0].id);
   } else if (selectedExists) {
     selectCodeArtifact(state.selectedCodeId);
@@ -2899,6 +2824,7 @@ async function hydrateChatState(chatState) {
     });
     msg.bodyEl.innerHTML = renderMarkdown(message.content || "");
     await enhanceCodeBlocksInContainer(msg.bodyEl);
+    linkify(msg.bodyEl);
     msg.activitySummaryMeta.textContent = activityMetaText(msg);
     const taskFailed = isTask && bucket.some((ev) => ev.type === "task_failed");
     setMessageStatus(msg, taskFailed ? "Kod çıkarılamadı" : "Tamamlandı", taskFailed ? "error" : "done");
