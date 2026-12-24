@@ -77,6 +77,7 @@ export async function fetchWithLocalHttpFallback(url, options = {}, onFallback =
   }
 }
 
+/** Yalnızca bu bilgisayar. `.local` ve ev ağı adresleri başka bir makine olabilir, bu yüzden yerel sayılmaz. */
 export function isLocalBaseUrl(url) {
   try {
     const parsed = new URL(String(url || ""));
@@ -86,7 +87,6 @@ export function isLocalBaseUrl(url) {
       host === "127.0.0.1" ||
       host === "::1" ||
       host === "0.0.0.0" ||
-      host.endsWith(".local") ||
       host.endsWith(".localhost")
     );
   } catch {

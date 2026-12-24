@@ -93,6 +93,7 @@ export async function indexElf(store, filePath, { displayName = path.basename(fi
   store.replaceStringsBatch(mod.id, strings.items);
   const scan = await scanElfCalls(filePath, elf);
   store.replaceEdgesBatch(mod.id, scan.edges.map((e) => ({ ...e, kind: e.kind === "call_import" ? "call_iat" : e.kind })));
+  store.setBodyHashes(mod.id, scan.hashes);
   store.finishL2(mod.id, { codeRatio: scan.capped ? Math.min(scan.scannedRatio, 0.99) : scan.scannedRatio, stringRatio: strings.capped ? 0.99 : 1, limitations });
   return { ok: true, ...summary, moduleId: mod.id };
 }
@@ -113,6 +114,7 @@ export async function indexDotnet(store, filePath) {
     ...net.methods.map((m) => ({ rva: m.token, endRva: m.token + 1, size: m.codeSize, name: m.fullName, nameSource: "metadata" })),
     ...refs.map((r) => ({ rva: r.token, name: r.name, nameSource: "memberref", isExternal: true })),
   ]);
+  store.setBodyHashes(mod.id, net.methods.filter((m) => m.bodyHash).map((m) => ({ rva: m.token, hash: m.bodyHash })));
   store.replaceStringsBatch(mod.id, net.strings.map((s) => ({ rva: s.token, value: s.value, encoding: "utf16" })));
   store.replaceEdgesBatch(mod.id, [
     ...net.edges.map((e) => ({ srcRva: e.srcToken, dstRva: e.dstToken, kind: IL_KINDS[e.kind] ?? "field_ref", siteRva: e.ilOffset })),

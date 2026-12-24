@@ -153,40 +153,41 @@ export class AnnotationStore {
     return new Map([...found].map(([rva, r]) => [rva, { name: r.value, author: r.author, status: r.status }]));
   }
 
+  /** Gövde bağlarını yeniler: indeks bitmeden veya dosyadan alınan kayıtlar da sonraki sürüme taşınabilsin. */
+  refreshAnchors(fingerprint, anchorOf) {
+    this.#tx(() => {
+      const update = this.db.prepare("UPDATE annotations SET body_hash = ? WHERE id = ?");
+      for (const r of this.list(fingerprint)) update.run(anchorOf(r.rva), r.id);
+    });
+  }
+
   /**
-   * Eski sürümün kayıtlarını aynı gövdeli fonksiyona taşır; gövde iki sürümde de tek olmalı. Taşınmayan kayıt
-   * eski parmak iziyle durur. `oldByHash` yoksa (eski indeks silinmiş) eski teklik yalnızca adlandırılmış
-   * fonksiyonlardan denetlenir.
+   * Eski sürümün kayıtlarını aynı gövdeli fonksiyona taşır. Gövde iki sürümde de tek olmalı: eski taraftaki
+   * teklik `bodyHash` yazılırken saptanır (bkz. BinaryIndexStore.bodyAnchor). Taşınmayan kayıt eski parmak iziyle durur.
    */
-  relocate(fingerprint, oldFingerprint, functionsByHash, oldByHash = null) {
+  relocate(fingerprint, oldFingerprint, functionsByHash) {
     checkFingerprint(fingerprint);
     if (fingerprint === oldFingerprint) return { moved: 0, conflicts: 0 };
     return this.#tx(() => {
       let moved = 0;
-      let conflicts = 0;
       const rows = this.list(oldFingerprint).sort((a, b) => rank(b) - rank(a) || b.id - a.id);
-      const named = new Map();
-      for (const r of rows) if (r.kind === "name") named.set(r.bodyHash, (named.get(r.bodyHash) ?? new Set()).add(r.rva));
       for (const r of rows) {
-        const targets = r.bodyHash ? (functionsByHash.get(r.bodyHash) ?? []) : [];
-        if (!targets.length) continue;
-        const oldCount = oldByHash ? (oldByHash.get(r.bodyHash)?.length ?? 0) : (named.get(r.bodyHash)?.size ?? 1);
-        const [rva] = targets;
-        if (targets.length > 1 || oldCount !== 1 || this.#at(fingerprint, rva).some((x) => x.kind === r.kind && x.author === r.author)) {
-          conflicts++;
-          continue;
-        }
+        const [hash, offset = "0"] = (r.bodyHash ?? "").split("+");
+        const targets = functionsByHash.get(hash) ?? [];
+        if (targets.length !== 1) continue;
+        const rva = targets[0] + Number.parseInt(offset, 16);
+        if (this.#at(fingerprint, rva).some((x) => x.kind === r.kind && x.author === r.author)) continue;
         this.#insert({ ...r, fingerprint, rva }, r.status, r.createdAt);
         moved++;
       }
-      return { moved, conflicts };
+      return { moved, conflicts: rows.length - moved };
     });
   }
 
   exportJson(fingerprint) {
-    // İçe alma aynı adreste ilk kaydı alır; bu yüzden en güvenilir kayıt başa yazılır.
-    const annotations = this.list(fingerprint).sort((a, b) => a.rva - b.rva || rank(b) - rank(a) || b.id - a.id).map((r) => ({
-      rva: `0x${hex(r.rva)}`, bodyHash: r.bodyHash, kind: r.kind, value: r.value,
+    // Onaysız öneri dışarı çıkmaz. İçe alma aynı adreste ilk kaydı alır; bu yüzden en güvenilir kayıt başa yazılır.
+    const annotations = this.list(fingerprint).filter((r) => r.status === "confirmed").sort((a, b) => a.rva - b.rva || rank(b) - rank(a) || b.id - a.id).map((r) => ({
+      rva: `0x${hex(r.rva)}`, kind: r.kind, value: r.value,
       author: r.author, status: r.status, createdAt: r.createdAt,
     }));
     return JSON.stringify({ version: 1, fingerprint, annotations }, null, 2);
@@ -204,8 +205,10 @@ export class AnnotationStore {
     for (const item of data.annotations) {
       try {
         if (typeof item?.rva !== "string" || !/^0x[0-9a-f]+$/i.test(item.rva)) throw new Error("Geçersiz adres.");
+        // Onaysız öneri onaylı ada dönüşmesin; bu alan yalnızca eleyebilir, öncelik kazandıramaz.
+        if (item.status === "proposed") throw new Error("Geçersiz kayıt.");
         const entry = clean({
-          fingerprint, rva: Number(item.rva), bodyHash: item.bodyHash ?? null,
+          fingerprint, rva: Number(item.rva),
           kind: item.kind, value: item.value, author: "import",
         });
         const key = `${entry.rva}:${entry.kind}`;

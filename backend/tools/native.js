@@ -161,7 +161,7 @@ export const handlers = {
     const fn = rva != null && store.getFunction(target.indexModuleId, rva);
     if (!fn) throw new Error(`${args.address} adresinde fonksiyon yok; ad önerilemedi.`);
     const row = store.annotations.set({
-      fingerprint: store.getModuleById(target.indexModuleId).quickFingerprint, rva, bodyHash: fn.bodyHash ?? null, kind: "name", value: String(args.name ?? ""), author: "agent",
+      fingerprint: store.getModuleById(target.indexModuleId).quickFingerprint, rva, bodyHash: store.bodyAnchor(target.indexModuleId, rva), kind: "name", value: String(args.name ?? ""), author: "agent",
     });
     o.onAnnotation?.();
     return { address: `0x${rva.toString(16)}`, proposed_name: row.value, status: row.status, note: "Kullanıcı onaylayana kadar yalnızca öneridir." };

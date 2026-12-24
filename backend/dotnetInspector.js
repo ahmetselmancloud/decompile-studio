@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as yieldLoop } from "node:timers/promises";
@@ -31,6 +32,9 @@ const KINDS = new Map([
   [0x27, "call"], [0x28, "call"], [0x6f, "call"], [0x73, "call"],
   [0xfe06, "ldftn"], [0xfe07, "ldftn"], [0x7e, "ldsfld"], [0x7f, "ldsfld"], [0x80, "stsfld"],
 ]);
+
+/** 4 baytlık işleneni belirteç olmayan komutlar: sabitler ve dallanmalar. */
+const isToken = (op) => !(op === 0x20 || op === 0x22 || (op >= 0x38 && op <= 0x45) || op === 0xdd);
 
 // Sıkıştırılmış tamsayı: [değer, yeni konum] veya null
 function compressed(b, p) {
@@ -244,16 +248,21 @@ async function analyze(buf, clr, maxEdges) {
     if (p + size > buf.length) { undecodable++; continue; }
     m.codeSize = size;
     const start = p, end = p + size;
+    // Özet: belirteçler derlemeden derlemeye değişir; sıfırlanır, yerlerine gösterdikleri adlar girer.
+    const il = Buffer.from(buf.subarray(start, end)), names = [m.fullName];
+    let whole = true;
     while (p < end) {
       const ilOffset = p - start;
       let op = buf[p++], operand = ONE[op];
       if (op === 0xfe && p < end) { operand = TWO[buf[p]]; op = 0xfe00 | buf[p++]; }
-      if (operand === 255 || p + operand > end) { undecodable++; break; }
+      if (operand === 255 || p + operand > end) { undecodable++; whole = false; break; }
+      if (operand === 4 && isToken(op)) il.fill(0, ilOffset + (op > 0xff ? 2 : 1), ilOffset + (op > 0xff ? 6 : 5));
       const kind = KINDS.get(op);
       if (kind) {
         const t = target(buf.readUInt32LE(p));
         if (t) {
-          if (edges.length >= maxEdges) { capped = true; break; }
+          names.push(t.isDef ? methods[(t.token & 0xffffff) - 1]?.fullName : t.label);
+          if (edges.length >= maxEdges) { capped = true; whole = false; break; }
           edges.push({ srcToken: m.token, dstToken: t.token, kind, ilOffset });
           if (!t.isDef) memberRefs[t.token] = t.label;
         }
@@ -264,11 +273,13 @@ async function analyze(buf, clr, maxEdges) {
           stringChars += value.length;
           strings.set(token, value);
         }
+        names.push(strings.get(token) ?? "");
         if (stringRefs.length < maxEdges) stringRefs.push({ srcToken: m.token, stringToken: token, ilOffset });
         else capped = true;
       } else if (op === 0x45) operand += buf.readUInt32LE(p) * 4;
       p += operand;
     }
+    if (whole) m.bodyHash = createHash("sha256").update(il).update(names.join("\0")).digest("hex").slice(0, 16);
   }
   for (const m of methods) delete m.il;
 

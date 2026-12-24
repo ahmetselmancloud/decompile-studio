@@ -405,6 +405,7 @@ export class TargetSession {
       indexModuleId: result.moduleId, coverage, l2Stats: coverage.l2Stats, limitations: coverage.limitations,
       ghidraStatus: "idle", reaBinaryOpen: false, procedures: [], explorerItems: null, il2cppIndex: null, warnings: [],
     };
+    this.onCoverage(this.activeTarget);
     return this.activeTarget;
   }
 

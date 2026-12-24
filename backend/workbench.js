@@ -54,11 +54,13 @@ export class Workbench {
     if (!target?.indexModuleId || !this.appState) return none;
     const { mod, fp } = this.#module();
     if (mod.stageL2 !== 1 || !fp) return none;
+    if (this.annotations.list(fp).length) this.store.ensureBodyIndex();
+    this.annotations.refreshAnchors(fp, (rva) => this.store.bodyAnchor(mod.id, rva));
     const key = `annotations:${target.path}`;
     const old = this.appState.getAppState(key);
     if (old === fp) return none;
-    const hashes = old ? this.annotations.list(old).map((a) => a.bodyHash) : [];
-    const result = hashes.length ? this.annotations.relocate(fp, old, this.store.rvasByBodyHash(mod.id, hashes), this.store.rvasByBodyHashIn(fp, old, hashes)) : none;
+    const hashes = old ? this.annotations.list(old).map((a) => a.bodyHash?.split("+")[0]) : [];
+    const result = hashes.length ? this.annotations.relocate(fp, old, this.store.rvasByBodyHash(mod.id, hashes)) : none;
     this.appState.setAppState(key, fp);
     return result;
   }
@@ -286,7 +288,7 @@ export class Workbench {
     const fn = this.store.getFunction(id, this.#owner(mod, rva));
     if (kind === "name" && !fn) throw new Error("Yalnızca fonksiyonlara ad verilebilir.");
     const text = String(value ?? "");
-    if (text.trim()) this.annotations.set({ fingerprint: fp, rva, bodyHash: fn?.bodyHash ?? null, kind, value: text, author: "user" });
+    if (text.trim()) this.annotations.set({ fingerprint: fp, rva, bodyHash: this.store.bodyAnchor(id, rva), kind, value: text, author: "user" });
     else for (const a of this.annotations.list(fp)) if (a.rva === rva && a.kind === kind && a.status === "confirmed") this.annotations.remove(a.id);
     return this.#changed(kind === "name" ? rva : null);
   }
@@ -327,7 +329,9 @@ export class Workbench {
   }
 
   importNotes({ file }) {
-    const res = this.annotations.importJson(this.#module().fp, fs.readFileSync(file, "utf8"));
+    const { id, fp } = this.#module();
+    const res = this.annotations.importJson(fp, fs.readFileSync(file, "utf8"));
+    this.annotations.refreshAnchors(fp, (rva) => this.store.bodyAnchor(id, rva));
     this.onChange();
     return res;
   }

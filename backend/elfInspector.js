@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { ElfReader } from "./elfReader.js";
 import { demangleItanium, parseJniExport } from "./itanium.js";
+import { normalizeFunctionBytesHash } from "./nativeSymbols.js";
 
 const PT_GNU_EH_FRAME = 0x6474e550;
 const MAX_READ = 64 * 1024 * 1024;
@@ -312,8 +314,27 @@ export function inspectElf(filePath, { maxFunctions = 500_000 } = {}) {
 
 const yieldLoop = () => new Promise(setImmediate);
 
+/** Bağlayıcının değiştirdiği adres alanları sıfırlanmış kod özeti; aynı gövde farklı adreste de aynı özeti verir. */
+export function elfBodyHash(code, arch) {
+  if (arch === "x64") return normalizeFunctionBytesHash(code, { maxBytes: code.length });
+  const copy = Buffer.from(code);
+  const pages = new Set(); // ADRP ile sayfa adresi yüklenmiş yazmaçlar
+  for (let i = 0; i + 4 <= copy.length; i += 4) {
+    const w = copy.readUInt32LE(i);
+    let keep = 0xffffffff;
+    if ((w & 0x7c000000) === 0x14000000) keep = 0xfc000000; // B, BL
+    else if ((w & 0x1f000000) === 0x10000000) {
+      keep = 0x9f00001f; // ADR, ADRP
+      pages.add(w & 31);
+    } else if ((w & 0x3b000000) === 0x18000000) keep = 0xff00001f; // LDR (sabit havuzu)
+    else if (pages.has((w >>> 5) & 31) && ((w & 0x7f800000) === 0x11000000 || (w & 0x3b000000) === 0x39000000)) keep = 0xffc003ff; // ADD, LDR/STR :lo12:
+    if (keep !== 0xffffffff) copy.writeUInt32LE((w & keep) >>> 0, i);
+  }
+  return createHash("sha256").update(copy).digest("hex").slice(0, 16);
+}
+
 export async function scanElfCalls(filePath, elf, { maxEdges = 5_000_000 } = {}) {
-  const none = { edges: [], scannedRatio: 0, capped: false };
+  const none = { edges: [], hashes: [], scannedRatio: 0, capped: false };
   if (elf.arch !== "x64" && elf.arch !== "arm64") return none;
   const r = ElfReader.open(filePath);
   if (!r) return none;
@@ -323,7 +344,7 @@ export async function scanElfCalls(filePath, elf, { maxEdges = 5_000_000 } = {})
     for (const f of elf.fragments) { parent.set(f.beginRva, f.parentRva); ranges.push([f.beginRva, f.endRva]); }
     ranges.sort((a, b) => a[0] - b[0]);
     const plt = new Map(elf.imports.filter((i) => i.pltRva).map((i) => [i.pltRva, i.gotRva]));
-    const edges = [];
+    const edges = [], hashes = [];
     let total = 0, scanned = 0, base = 0, b = Buffer.alloc(0);
     for (let k = 0; k < ranges.length; k++) {
       const begin = ranges[k][0];
@@ -339,6 +360,7 @@ export async function scanElfCalls(filePath, elf, { maxEdges = 5_000_000 } = {})
       if (to <= from) continue;
       scanned += to - from;
       const srcRva = parent.get(begin);
+      if (srcRva === begin && to === end - base) hashes.push({ rva: begin, hash: elfBodyHash(b.subarray(from, to), elf.arch) });
       const add = (site, target, confidence) => {
         const got = plt.get(target);
         if (got !== undefined) edges.push({ srcRva, dstRva: got, kind: "call_import", confidence, siteRva: base + site });
@@ -352,9 +374,9 @@ export async function scanElfCalls(filePath, elf, { maxEdges = 5_000_000 } = {})
           if ((w & 0xfc000000) >>> 0 === 0x94000000) add(i, base + i + ((w << 6) >> 6) * 4, 1);
         }
       }
-      if (edges.length >= maxEdges) return { edges: edges.slice(0, maxEdges), scannedRatio: total ? scanned / total : 0, capped: true };
+      if (edges.length >= maxEdges) return { edges: edges.slice(0, maxEdges), hashes, scannedRatio: total ? scanned / total : 0, capped: true };
     }
-    return { edges, scannedRatio: total ? scanned / total : 0, capped: false };
+    return { edges, hashes, scannedRatio: total ? scanned / total : 0, capped: false };
   } finally {
     r.close();
   }

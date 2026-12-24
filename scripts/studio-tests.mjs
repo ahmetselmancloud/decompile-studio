@@ -3690,7 +3690,7 @@ await testAsync("401 yanıtında anlaşılır API anahtarı hatası döner, 404'
 test("shouldSendThinkingParam ve OpenRouter başlıkları doğru çalışır", () => {
   assert.equal(isLocalBaseUrl("http://127.0.0.1:1234/v1"), true);
   assert.equal(isLocalBaseUrl("https://api.openai.com/v1"), false);
-  for (const host of ["127.0.0.1.evil.com", "localhost.evil.com", "evil.com/127.0.0.1", "127.0.0.1@evil.com"]) assert.equal(isLocalBaseUrl(`http://${host}/v1`), false, host);
+  for (const host of ["mac.local", "192.168.1.5", "127.0.0.1.evil.com", "localhost.evil.com", "evil.com/127.0.0.1", "127.0.0.1@evil.com"]) assert.equal(isLocalBaseUrl(`http://${host}/v1`), false, host);
   assert.equal(
     shouldSendThinkingParam({ engineMode: "external", externalSendThinkingParam: "auto" }, "https://api.openai.com/v1"),
     false,

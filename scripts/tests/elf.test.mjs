@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AnnotationStore } from "../../backend/annotationStore.js";
 import { BinaryIndexStore } from "../../backend/binaryIndexStore.js";
-import { inspectElf, scanElfCalls } from "../../backend/elfInspector.js";
+import { elfBodyHash, inspectElf, scanElfCalls } from "../../backend/elfInspector.js";
 import { indexElf } from "../../backend/indexWorker.js";
 import { handlers as nativeTools } from "../../backend/tools/native.js";
 import { Workbench } from "../../backend/workbench.js";
@@ -239,4 +239,12 @@ test("desteklenmeyen assembly ve metin XREF'i boş liste yerine açık mesaj dö
     assert.match(res.reason, /desteklenmiyor/);
   }
   store.close();
+});
+
+test("ELF gövde özeti adres alanlarını yok sayar, kod değişikliğini görür", () => {
+  const hash = (words) => elfBodyHash(Buffer.from(Uint32Array.from(words).buffer), "arm64");
+  // adrp x0 ; add x0, x0, #lo12 ; bl ; add x1, x1, #n ; ret
+  const base = hash([0x90000000, 0x91004000, 0x94000010, 0x91000421, 0xd65f03c0]);
+  assert.equal(hash([0xb0000100, 0x91123000, 0x97ffff00, 0x91000421, 0xd65f03c0]), base);
+  assert.notEqual(hash([0x90000000, 0x91004000, 0x94000010, 0x91000821, 0xd65f03c0]), base);
 });

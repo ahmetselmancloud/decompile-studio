@@ -443,6 +443,8 @@ fn index(o: &Options) -> Res<()> {
     w.resumable("hashes", "UPDATE functions SET body_hash=?3 WHERE module_id=?1 AND rva=?2", &code.hashes, |st, (rva, hash), m| {
         st.execute(params![m, rva, hash]).map(drop)
     })?;
+    // Built after the updates: "is this body unique?" otherwise scans the whole table (190 ms on 830k functions).
+    w.db.execute_batch("CREATE INDEX IF NOT EXISTS idx_fn_hash ON functions (module_id, body_hash)").map_err(|e| e.to_string())?;
     w.stage("L2", "running", 0.95, "kütüphane kodu ayırt ediliyor")?;
     let lib_count = w.write_lib_matches(&named, &strings.items, &code, o.lib_db.as_deref())?;
 

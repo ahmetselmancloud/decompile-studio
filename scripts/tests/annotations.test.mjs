@@ -92,26 +92,30 @@ test("1200 rva ile names çalışır", () => {
   assert.equal(names.get(1199).name, "last");
 });
 
-test("taşıma gövde iki sürümde de tekse yapılır; belirsizler çakışma sayılır ve eski kayıtta kalır", () => {
+test("taşıma gövde iki sürümde de tekse yapılır, fonksiyon içi konum korunur, kalanlar eski kayıtta durur", () => {
   const s = make();
   put(s, "one");
-  put(s, "two", "user", { rva: 32, bodyHash: "h2" });
+  put(s, "inner", "user", { kind: "note", rva: 20, bodyHash: "h1+4" });
+  put(s, "two", "user", { rva: 32, bodyHash: null }); // eski sürümde tek değildi
   put(s, "three", "user", { rva: 48, bodyHash: "h3" });
-  const now = new Map([["h1", [0x500]], ["h2", [0x600]], ["h3", [0x700, 0x800]]]);
-  const old = new Map([["h1", [16]], ["h2", [32, 64]], ["h3", [48]]]);
-  assert.deepEqual(s.relocate("new", "fp", now, old), { moved: 1, conflicts: 2 });
-  assert.deepEqual(s.list("new").map((r) => r.value), ["one"]);
-  assert.equal(s.list("fp").length, 3);
-  // Eski indeks yoksa aynı gövdeye verilmiş iki ayrı ad da belirsizdir.
-  put(s, "twin", "user", { rva: 80 });
-  assert.deepEqual(s.relocate("newer", "fp", new Map([["h1", [0x500]]])), { moved: 0, conflicts: 2 });
+  assert.deepEqual(s.relocate("new", "fp", new Map([["h1", [0x500]], ["h3", [0x700, 0x800]]])), { moved: 2, conflicts: 2 });
+  assert.deepEqual(s.list("new").map((r) => [r.rva, r.value]), [[0x500, "one"], [0x504, "inner"]]);
+  assert.equal(s.list("fp").length, 4);
+});
+
+test("onaysız ajan önerisi dışa aktarılmaz, dosyadaki öneri onaylı ada dönüşmez", () => {
+  const s = make();
+  put(s, "guess", "agent");
+  assert.deepEqual(JSON.parse(s.exportJson("fp")).annotations, []);
+  const doc = { version: 1, annotations: [{ rva: "0x20", kind: "name", value: "guess", status: "proposed" }] };
+  assert.deepEqual(s.importJson("fp", JSON.stringify(doc)), { imported: 0, skipped: 1 });
 });
 
 test("içe alınan dosya kendini kullanıcı veya onaylı gösterip öne geçemez", () => {
   const s = make();
   put(s, "mine");
   const row = (rva, value, author, status) => ({ rva, kind: "name", value, author, status });
-  const doc = { version: 1, annotations: [row("0x10", "evil", "user", "confirmed"), row("0x20", "first", "agent", "proposed"), row("0x20", "loud", "user", "confirmed")] };
+  const doc = { version: 1, annotations: [row("0x10", "evil", "user", "confirmed"), row("0x20", "first", "agent", "confirmed"), row("0x20", "loud", "user", "confirmed")] };
   assert.deepEqual(s.importJson("fp", JSON.stringify(doc)), { imported: 1, skipped: 2 });
   assert.equal(s.get("fp", 16).name.value, "mine");
   const got = s.get("fp", 32).name;

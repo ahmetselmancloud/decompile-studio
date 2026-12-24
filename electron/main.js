@@ -117,7 +117,7 @@ const targetSession = new TargetSession(
       emitToUi("target:coverage", { path: targetPath, coverage, limitations });
       const { moved, conflicts } = workbench.relocate();
       if (moved) emitToUi("log:line", `[NOTLAR] Önceki sürümden ${moved} ad ve not taşındı.`);
-      if (conflicts) emitToUi("log:line", `[NOTLAR] ${conflicts} ad veya not birden fazla fonksiyona uyduğu ya da adresi dolu olduğu için taşınmadı.`);
+      if (conflicts) emitToUi("log:line", `[NOTLAR] ${conflicts} ad veya not, yeni sürümde tek bir karşılığı bulunamadığı için taşınmadı.`);
       emitToUi("log:line", `[İNDEKS] ${target.displayName}: ${coverage.summaryText}`);
     },
   },

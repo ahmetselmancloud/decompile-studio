@@ -95,6 +95,8 @@ test(".NET indeksi: metotlar, çağrılar ve metinler kendi belirteçleriyle ba�
     assert.ok(res);
     assert.ok(one("SELECT COUNT(*) n FROM functions WHERE rva BETWEEN 0x06000001 AND 0x06ffffff") > 1000);
     assert.ok(one("SELECT COUNT(*) n FROM edges") > 1000);
+    const [bodies, unique] = [one("SELECT COUNT(body_hash) n FROM functions"), one("SELECT COUNT(DISTINCT body_hash) n FROM functions")];
+    assert.ok(bodies > 1000 && unique / bodies > 0.9, `${unique}/${bodies}`);
     assert.equal(one("SELECT COUNT(*) n FROM edges e WHERE e.kind = 'call_direct' AND NOT EXISTS (SELECT 1 FROM functions f WHERE f.module_id = e.module_id AND f.rva = e.dst_rva)"), 0);
     db.close();
   } finally {
@@ -116,17 +118,31 @@ test("ilspycmd kurulu değilse decompile_type nedeni limitations içinde bildiri
   }
 });
 
-test("eski sürümün indeks dosyası gövde tekliği için okunur; dosya yoksa null döner", async () => {
+test("dosyanın yeni sürümünde adlar ve iç notlar, eski indeks silinmiş olsa da taşınır", async () => {
   const s = new BinaryIndexStore({ dir: path.join(dir, "versions") });
-  for (const [fp, rvas] of [["oldfp", [16, 32]], ["newfp", [64]]]) {
+  const annotations = new AnnotationStore(new DatabaseSync(":memory:"));
+  const state = new Map();
+  const target = { path: "a.exe", displayName: "a.exe" };
+  const wb = new Workbench({
+    targetSession: { binaryIndexStore: s, activeTarget: target }, annotations,
+    appState: { getAppState: (k) => state.get(k), setAppState: (k, v) => state.set(k, v) },
+  });
+  const open = async (fp, fns) => {
     await s.openTarget(fp);
-    const { id } = s.upsertModule({ path: "a.exe", quickFingerprint: fp });
-    s.replaceFunctionsBatch(id, rvas.map((rva) => ({ rva, endRva: rva + 8, size: 8, name: `sub_${rva}` })));
-    const raw = new DatabaseSync(s.dbPath); // gövde özetini gerçekte rea-core yazar
-    raw.exec("UPDATE functions SET body_hash = 'h'");
-    raw.close();
-  }
-  assert.deepEqual(s.rvasByBodyHashIn("newfp", "oldfp", ["h"]).get("h"), [16, 32]);
-  assert.equal(s.rvasByBodyHashIn("newfp", "yok", ["h"]), null);
+    target.indexModuleId = s.upsertModule({ path: "a.exe", quickFingerprint: fp }).id;
+    s.replaceFunctionsBatch(target.indexModuleId, fns.map(([rva]) => ({ rva, endRva: rva + 16, size: 16, name: `sub_${rva.toString(16)}` })));
+    s.setBodyHashes(target.indexModuleId, fns.map(([rva, hash]) => ({ rva, hash })));
+    s.markStageL2(target.indexModuleId);
+    return wb.relocate();
+  };
+  await open("v1", [[16, "a"], [32, "b"], [48, "twin"], [64, "twin"]]);
+  await wb.annotate({ address: 16, kind: "name", value: "Alpha" });
+  await wb.annotate({ address: 20, kind: "note", value: "iç not" });
+  await wb.annotate({ address: 48, kind: "name", value: "Twin" });
+  const old = s.dbPath;
+  await s.openTarget("bos");
+  fs.rmSync(old);
+  assert.deepEqual(await open("v2", [[256, "b"], [512, "a"], [768, "twin"]]), { moved: 2, conflicts: 1 });
+  assert.deepEqual(annotations.list("v2").map((r) => [r.rva, r.value]), [[512, "Alpha"], [516, "iç not"]]);
   s.close();
 });

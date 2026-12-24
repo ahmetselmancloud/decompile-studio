@@ -1070,28 +1070,27 @@ export class BinaryIndexStore {
     return out;
   }
 
-  /** Başka sürümün indeks dosyasında aynı gövdeyi taşıyan fonksiyonlar; dosya yoksa veya okunamazsa null. */
-  rvasByBodyHashIn(fingerprint, oldFingerprint, hashes) {
-    const file = path.join(path.dirname(this.dbPath), path.basename(this.dbPath).replace(fingerprint, oldFingerprint));
-    if (file === this.dbPath || !fs.existsSync(file)) return null;
-    let db;
-    try {
-      db = new DatabaseSync(file, { readOnly: true });
-      const out = new Map();
-      const list = [...new Set(hashes.filter(Boolean))];
-      for (let i = 0; i < list.length; i += 500) {
-        const part = list.slice(i, i + 500);
-        const rows = db
-          .prepare(`SELECT f.rva, f.body_hash AS hash FROM functions f JOIN modules m ON m.id = f.module_id WHERE m.quick_fingerprint = ? AND f.body_hash IN (${part.map(() => "?").join(",")})`)
-          .all(oldFingerprint, ...part);
-        for (const { rva, hash } of rows) out.set(hash, [...(out.get(hash) ?? []), rva]);
-      }
-      return out.size ? out : null;
-    } catch {
-      return null;
-    } finally {
-      db?.close();
-    }
+  /**
+   * Adresin sürümler arası kimliği: "<gövde özeti>[+<fonksiyon içi konum>]". Gövde bu modülde tek değilse null.
+   * Kayıt yazılırken saptanır; böylece taşıma eski indeks dosyasına ihtiyaç duymaz.
+   */
+  bodyAnchor(moduleId, rva) {
+    const fn = this.getFunction(moduleId, this.findContainingFunctionRva(moduleId, rva) ?? rva);
+    if (!fn?.bodyHash || (rva !== fn.rva && rva >= fn.endRva)) return null;
+    const same = this.#stmt("SELECT rva FROM functions WHERE module_id = ? AND body_hash = ? LIMIT 2").all(moduleId, fn.bodyHash);
+    return same.length === 1 ? fn.bodyHash + (rva === fn.rva ? "" : `+${(rva - fn.rva).toString(16)}`) : null;
+  }
+
+  /** ELF ve .NET gövde özetleri; PE özetlerini rea-core yazar. */
+  setBodyHashes(moduleId, hashes) {
+    const update = this.#stmt("UPDATE functions SET body_hash = ? WHERE module_id = ? AND rva = ?");
+    this.#batch(hashes, 50_000, ({ rva, hash }) => update.run(hash, moduleId, rva));
+    this.ensureBodyIndex();
+  }
+
+  /** Eski sürümlerin indeks dosyalarında yoktur; yoksa her teklik sorgusu bütün tabloyu tarar. */
+  ensureBodyIndex() {
+    this.#db.exec("CREATE INDEX IF NOT EXISTS idx_fn_hash ON functions (module_id, body_hash)");
   }
 
   /** Ghidra FID/PDB adları: yalnızca adı bilinmeyen (sub_…) fonksiyonlara yazılır; kaç ad eklendiği döner. */
