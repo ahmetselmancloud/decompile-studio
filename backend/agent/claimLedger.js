@@ -175,11 +175,15 @@ async function checkClaim(claim, { indexStore, coverage, moduleId, readConstant 
     case "absence": {
       const m = a?.moduleId ?? moduleId;
       if (m == null || !hasValue) return unknown();
-      const query = { moduleId: m, query: String(value), limit: 1 };
-      const strings = (await indexStore.searchStrings(query))?.total;
-      if (strings > 0) return result("refuted", "sql", "dizgelerde bulundu");
-      const items = (await indexStore.queryExplorerItems(query))?.total;
-      if (items > 0) return result("refuted", "sql", "öğelerde bulundu");
+      // `a|b` "ikisi de yok" demektir; biri bile bulunursa iddia yanlıştır.
+      let [strings, items] = [0, 0];
+      for (const term of String(value).split("|").map((t) => t.trim()).filter(Boolean)) {
+        const query = { moduleId: m, query: term, limit: 1 };
+        strings += (await indexStore.searchStrings(query))?.total;
+        if (strings > 0) return result("refuted", "sql", "dizgelerde bulundu");
+        items += (await indexStore.queryExplorerItems(query))?.total;
+        if (items > 0) return result("refuted", "sql", "öğelerde bulundu");
+      }
       const cov = covered(m);
       const complete = cov?.stageL2 === 1 && !cov.l2Stats?.graphPartial && !cov.l2Stats?.stringsCapped;
       return complete && strings === 0 && items === 0 ? result("supported") : unknown();

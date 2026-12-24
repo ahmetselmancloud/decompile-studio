@@ -41,6 +41,38 @@ export function getToolsForTarget(target, analysisMode = "deep") {
 export const wrapToolOutput = (toolName, output) =>
   TOOLS.some((t) => t.name === toolName && !t.untrustedOutput) ? output : wrapUntrustedData(output, toolName);
 
+/** Kod araması yapanlar (`|` JavaScript'te işleçtir) ve sorguyu zaten kelimelere bölenler. */
+const LITERAL_PIPE = new Set(["hybrid_search", "search_files", "search_rn_bundle"]);
+const MAX_ALTERNATIVES = 12;
+
+/**
+ * Modeller aramaya `a|b|c` yazar; araçlar düz metin aradığı için bu, var olan metinlere "yok" dedirtir.
+ * Her seçenek ayrı aranır ve kendi sayısıyla döner; böylece hangisinin bulunmadığı da görünür.
+ */
+export async function searchAlternatives(toolName, args, run) {
+  const key = ["pattern", "query"].find((k) => typeof args?.[k] === "string" && args[k].includes("|"));
+  if (!key || LITERAL_PIPE.has(toolName) || !/^(?:search_|trace_feature$)/.test(toolName)) return run(args);
+  const terms = [...new Set(args[key].split("|").map((t) => t.trim()).filter(Boolean))];
+  if (terms.length < 2) return run({ ...args, [key]: terms[0] ?? args[key] });
+  const used = terms.slice(0, MAX_ALTERNATIVES);
+  const cap = Math.ceil(60 / used.length);
+  const results = [];
+  let total = 0;
+  for (const term of used) {
+    const found = (await run({ ...args, [key]: term })) ?? {};
+    const count = Number(found.total ?? found.match_count ?? found.matches?.length ?? 0);
+    total += count;
+    const trimmed = Object.entries(found).map(([k, v]) => [k, Array.isArray(v) ? v.slice(0, cap) : v]);
+    results.push({ term, count, ...Object.fromEntries(trimmed) });
+  }
+  return {
+    total,
+    counts: Object.fromEntries(results.map((r) => [r.term, r.count])),
+    ...(terms.length > used.length ? { not_searched: terms.slice(MAX_ALTERNATIVES) } : {}),
+    results,
+  };
+}
+
 export async function executeTool(o, settings, toolName, args, emit = () => {}, signal = null, options = {}) {
   if (isToolBlockedInCleanRoom(toolName, settings?.analysisMode)) {
     throw new Error(
@@ -66,5 +98,5 @@ export async function executeTool(o, settings, toolName, args, emit = () => {}, 
 
   const tool = TOOLS.find((t) => t.name === toolName && serves(t, target));
   if (!tool) throw unsupportedTool(toolName);
-  return await tool.handler({ o, settings, target, args, emit, signal, recordArtifact });
+  return await searchAlternatives(toolName, args, (a) => tool.handler({ o, settings, target, args: a, emit, signal, recordArtifact }));
 }

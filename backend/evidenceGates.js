@@ -186,7 +186,25 @@ function contradictsAssignment(text, claim, assignments) {
   });
 }
 
-export function checkNumberGate({ text = "", corpus = [] } = {}) {
+const SIZE_LEAD = /[`*]*\s*(?:\((?:[^()\n]*[,;:]\s*)?(?:(?:boyut\w*|size)\s*[:=]?\s*)?|(?:['’]\p{L}+\s+)?(?:fonksiyonunun\s+)?boyutu\s*[:=]?\s*|\s(?:is|has a size of)\s+)/u;
+const SIZE_VALUE =
+  /(~|≈|yaklaşık\s+|about\s+)?(\d{1,3}(?:[.,]\d{3})+|\d+)\s*(?:B|bayt|bytes?)(?=\s*(?:[,;.)]|$|(?:long|uzunluğunda|dır|dir|tır|tir)(?!\p{L})))/u;
+const SIZE_RE = new RegExp(`(?<![\\w$])(${ID})(?:\\(\\))?${SIZE_LEAD.source}${SIZE_VALUE.source}`, "gmu");
+
+/** Kanıtta geçen bir boyut başka fonksiyona ait olabilir; adı yazılan fonksiyonun indeksteki boyutuyla karşılaştırılır. */
+function wrongSizes(text, indexStore, moduleId) {
+  if (!indexStore?.getFunction || !indexStore.resolveRva || moduleId == null) return [];
+  const out = new Map();
+  for (const [, id, approx, raw] of stripFences(text).matchAll(SIZE_RE)) {
+    const claimed = Number(raw.replace(/[.,]/g, ""));
+    const rva = indexStore.resolveRva(moduleId, id);
+    const size = rva == null ? 0 : Number(indexStore.getFunction(moduleId, rva)?.size) || 0;
+    if (size > 0 && Math.abs(claimed - size) > (approx ? size * 0.05 : 0)) out.set(`${id}:${claimed}`, { id, claimed, size });
+  }
+  return [...out.values()];
+}
+
+export function checkNumberGate({ text = "", corpus = [], indexStore = null, moduleId = null } = {}) {
   const normalizedCorpus = (Array.isArray(corpus) ? corpus : [corpus])
     .filter((entry) => entry != null)
     .map((entry, idx) =>
@@ -198,15 +216,19 @@ export function checkNumberGate({ text = "", corpus = [] } = {}) {
   const assignments = toDocs(corpus).flatMap((doc) =>
     [...doc.matchAll(ASSIGN_RE)].map((m) => ({ name: m[1] ?? m[2], value: Number(m[3]) })),
   );
-  const claims = (audit.claims ?? []).map((claim) =>
-    claim.kind === "number" && claim.status === "verified" && contradictsAssignment(String(text), claim, assignments)
-      ? { ...claim, status: "unverified", match: null, reason: "başka değişkenin değeri" }
-      : claim,
-  );
+  const sizes = wrongSizes(String(text), indexStore, moduleId);
+  const claims = (audit.claims ?? []).map((claim) => {
+    if (claim.kind !== "number" || claim.status !== "verified") return claim;
+    const reason = sizes.some((s) => s.claimed === claim.value)
+      ? "başka fonksiyonun boyutu"
+      : contradictsAssignment(String(text), claim, assignments) && "başka değişkenin değeri";
+    return reason ? { ...claim, status: "unverified", match: null, reason } : claim;
+  });
   const total = claims.length;
   const verified = claims.filter((claim) => claim.status === "verified").length;
   const unverified = total - verified;
-  return { total, verified, unverified, claims, warnings: unverified, passed: unverified === 0 };
+  const warnings = unverified + sizes.filter((s) => !claims.some((c) => c.kind === "number" && c.value === s.claimed)).length;
+  return { total, verified, unverified, claims, sizes, warnings, passed: warnings === 0 };
 }
 
 export function checkCoverageGate({ text = "", coverage = null, limitations = [] } = {}) {
@@ -269,6 +291,7 @@ export function formatFiveGateReport(report) {
   add("Doğrulanamayan alıntı", quote.unverified);
   add("Doğrulanamayan çağrı kenarı", edge.unverified);
   if (number.warnings) lines.push(`- **${tr("Doğrulanamayan sayı/ifade")}:** ${number.warnings}`);
+  add("Yanlış fonksiyon boyutu", number.sizes.map((s) => `${s.id}: ${s.claimed} → ${s.size}`));
   if (coverage.blocked) lines.push(`- **${tr("Kapsam engeli")}:** ${tr(coverage.message)} (${coverage.reasons.join(", ")})`);
   return lines.join("\n");
 }
@@ -279,8 +302,9 @@ export function rejectedClaims(report) {
   const { existence, quote, edge, number, coverage } = report.gates;
   return [
     ...edge.unverified.map((e) => `çağrı yönü kanıtta yok: ${e}`),
+    ...number.sizes.map((s) => `${s.id} boyutu ${s.claimed} değil ${s.size} bayt`),
     ...number.claims
-      .filter((claim) => claim.kind === "number" && claim.status !== "verified")
+      .filter((claim) => claim.kind === "number" && claim.status !== "verified" && !number.sizes.some((s) => s.claimed === claim.value))
       .map((claim) => `sayı bu bağlamda kanıtta yok: ${claim.raw}`),
     ...existence.unverified.map((a) => `adres kanıtta yok: ${a}`),
     ...quote.unverified.map((q) => `alıntı kanıtta yok: ${q}`),

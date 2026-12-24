@@ -131,6 +131,12 @@ export function applyClaimAudit(o, text, corpus, emit) {
   } catch {
     return answer;
   }
+  const gateReport = o._runGates(answer, corpus);
+  // Kapı aynı iddiaları daha sıkı denetler (sayı başka şeyin değeri olabilir); alt bilgi onunla çelişmesin.
+  if (gateReport?.gates && audit) {
+    const { claims, total, verified, unverified } = gateReport.gates.number;
+    audit = { ...audit, claims, summary: { ...audit.summary, total, verified, unverified } };
+  }
   if (audit?.claims.length) {
     const unverified = audit.claims
       .filter((claim) => claim.status !== "verified")
@@ -146,7 +152,6 @@ export function applyClaimAudit(o, text, corpus, emit) {
   }
 
   const markdown = audit?.claims.length ? formatClaimAudit(audit) : "";
-  const gateReport = o._runGates(answer, corpus);
   const gateMarkdown = gateReport && !gateReport.passed ? `\n\n${gateReport.failed ? tr(GATE_FAILED_NOTE) : formatFiveGateReport(gateReport)}` : "";
   const suffix = `${markdown || ""}${gateMarkdown}`;
   if (!suffix) return answer;

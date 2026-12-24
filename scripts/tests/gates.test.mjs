@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AgentOrchestrator } from "../../backend/agentOrchestrator.js";
 import { BinaryIndexStore } from "../../backend/binaryIndexStore.js";
+import { checkNumberGate } from "../../backend/evidenceGates.js";
+import { verifyClaims } from "../../backend/agent/claimLedger.js";
+import { searchAlternatives } from "../../backend/tools/registry.js";
 
 function setup() {
   const store = new BinaryIndexStore({ dbPath: ":memory:" });
@@ -30,4 +33,39 @@ test("kapı baştan hata verirse yanıt geçmiş sayılmaz, denetlenmediği yaz�
   const { finish, breakIndex } = setup();
   breakIndex();
   assert.match(await finish("upload 0x1000 adresinde.", async () => ""), /\*\*Doğrulanamadı:\*\* Kanıt kapısı çalışmadı/);
+});
+
+function sized() {
+  const store = new BinaryIndexStore({ dbPath: ":memory:" });
+  const { id } = store.upsertModule({ path: "zlib1.dll" });
+  const fn = (rva, size, name) => ({ rva, endRva: rva + size, size, name });
+  store.replaceFunctionsBatch(id, [fn(0x112e0, 2765, "sub_112e0"), fn(0x13a20, 235, "sub_13a20"), fn(0x20000, 1500, "adler32_z")]);
+  store.markStageL2(id);
+  const corpus = [{ id: "a", content: "sub_112e0 (0x112e0, 2765B) sub_13a20 adler32_z 1500 64" }];
+  return { store, id, wrong: (text) => checkNumberGate({ text, corpus, indexStore: store, moduleId: id }).sizes.map((s) => [s.claimed, s.size]) };
+}
+
+test("başka fonksiyonun boyutu, kanıtta geçse bile doğrulanmış sayılmaz", () => {
+  const { wrong, store, id } = sized();
+  assert.deepEqual(wrong("sub_13A20 (adres: 0x13A20, boyut ~2765B)"), [[2765, 235]]);
+  assert.deepEqual(wrong("`sub_13A20` fonksiyonunun boyutu 2.765 bayt."), [[2765, 235]]);
+  assert.deepEqual(wrong("**sub_13A20** (2765 bytes)"), [[2765, 235]]);
+  for (const ok of ["sub_112e0 (2765B), sub_13A20 (235B)", "sub_13A20 (~240 bayt)", "adler32_z (1.500 B)", "sub_13A20 (64 bayt ayırır)", "sub_13A20 64 bayt okur"])
+    assert.deepEqual(wrong(ok), [], ok);
+  const g = checkNumberGate({ text: "sub_13A20 (2765B)", corpus: ["2765"], indexStore: store, moduleId: id });
+  assert.equal(g.passed, false);
+  assert.equal(g.verified, g.total - g.unverified);
+});
+
+test("a|b araması her seçeneği ayrı arar; yokluk iddiasını tek eşleşme çürütür", async () => {
+  const seen = [];
+  const run = async (args) => (seen.push(args.pattern), { matches: args.pattern === "crc32" ? ["crc32_z"] : [] });
+  const r = await searchAlternatives("search_strings", { pattern: "encrypt|crc32| |encrypt" }, run);
+  assert.deepEqual([r.total, r.counts, seen], [1, { encrypt: 0, crc32: 1 }, ["encrypt", "crc32"]]);
+  await searchAlternatives("search_rn_bundle", { pattern: "a||b" }, run);
+  assert.equal(seen.at(-1), "a||b");
+  const { store, id } = sized();
+  const absence = { type: "absence", subject: null, object: null, value: "cipher|adler32", statement: "yok" };
+  const [v] = await verifyClaims([absence], { indexStore: store, coverage: { stageL2: 1 }, moduleId: id });
+  assert.equal(v.verdict, "refuted");
 });
