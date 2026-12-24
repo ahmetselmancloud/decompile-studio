@@ -1,4 +1,4 @@
-// REA Studio — sayı / iddia denetçisi.
+// Decompile Studio — sayı / iddia denetçisi.
 //
 // Modelin açıklamasındaki sayı, yüzde, çarpan, düğme adı ve metot adlarını
 // çıkarır; bunları yalnızca verilen kanıt metinlerinde (kod artifact'leri,

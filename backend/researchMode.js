@@ -1,4 +1,4 @@
-// REA Studio — hedefsiz araştırma modu araçları.
+// Decompile Studio — hedefsiz araştırma modu araçları.
 //
 // Hedef seçilmeden kaynak/not eklemek, kanıt aramak ve iddia oluşturmak için
 // kullanılan araç tanımları. Web okuma 1.1 ile doldu (`read_web_source`).

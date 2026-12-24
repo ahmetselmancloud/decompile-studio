@@ -1,4 +1,4 @@
-// REA Studio — obfuscation / anti-tamper tespiti.
+// Decompile Studio — obfuscation / anti-tamper tespiti.
 //
 // Reklamlar asla sertifika/anti-cheat atlatmaz; yalnızca "bu hedefte sayı
 // çıkarma güvenilir değil" uyarısı üretir. Sinyaller: şifreli metadata,

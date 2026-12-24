@@ -109,8 +109,8 @@ export function buildExternalHeaders(settings = {}, extra = {}) {
         headers["anthropic-version"] = "2023-06-01";
       }
       if (host === "openrouter.ai" || host.endsWith(".openrouter.ai")) {
-        if (!headers["HTTP-Referer"]) headers["HTTP-Referer"] = "https://github.com/ahmetselmancloud/rea-studio";
-        if (!headers["X-Title"]) headers["X-Title"] = "REA Studio";
+        if (!headers["HTTP-Referer"]) headers["HTTP-Referer"] = "https://github.com/ahmetselmancloud/decompile-studio";
+        if (!headers["X-Title"]) headers["X-Title"] = "Decompile Studio";
       }
     } catch {
       // ignore invalid URL

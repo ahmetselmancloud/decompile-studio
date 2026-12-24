@@ -1,4 +1,4 @@
-// REA Studio — index.db: hedefe özel, silinince yeniden üretilen binary indeksi.
+// Decompile Studio — index.db: hedefe özel, silinince yeniden üretilen binary indeksi.
 // SQLite WAL + dış içerikli FTS5 trigram (detail=none). Decompile sonuçları ayrı cache.db dosyasındadır.
 
 import { locale } from "../ui/lib/i18n.js";

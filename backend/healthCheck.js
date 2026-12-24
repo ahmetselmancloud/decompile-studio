@@ -1,4 +1,4 @@
-// REA Studio — bileşen sağlık denetimi.
+// Decompile Studio — bileşen sağlık denetimi.
 //
 // Her bileşen için durum (`ok` / `warn` / `fail`), kısa açıklama ve çözüm
 // önerisi döndürür. Dosya yolu denetimleri saf ve test edilebilir tutulur;

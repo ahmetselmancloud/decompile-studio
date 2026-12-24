@@ -1,19 +1,21 @@
 <div align="center">
 
-<img src="docs/assets/logo.png" alt="REA Studio logo" width="84" />
+<img src="docs/assets/logo.png" alt="Decompile Studio logo" width="84" />
 
-<h1>REA Studio</h1>
+<h1>Decompile Studio</h1>
 
 **Ask an AI what a Windows program does, and see the code behind every answer.**
 
+An AI reverse engineering and decompiler workbench for EXE and DLL files.
+
 <p>
-  <a href="https://github.com/ahmetselmancloud/rea-studio/releases/latest"><img src="https://img.shields.io/github/v/release/ahmetselmancloud/rea-studio?style=flat-square&color=27272c&label=release" alt="Latest release" /></a>
+  <a href="https://github.com/ahmetselmancloud/decompile-studio/releases/latest"><img src="https://img.shields.io/github/v/release/ahmetselmancloud/decompile-studio?style=flat-square&color=27272c&label=release" alt="Latest release" /></a>
   <img src="https://img.shields.io/badge/Windows-x64-27272c?style=flat-square" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/tests-225%20passing-27272c?style=flat-square" alt="225 passing tests" />
+  <img src="https://img.shields.io/badge/tests-226%20passing-27272c?style=flat-square" alt="226 passing tests" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-27272c?style=flat-square" alt="MIT License" /></a>
 </p>
 
-### [**Download for Windows**](https://github.com/ahmetselmancloud/rea-studio/releases/latest)
+### [**Download for Windows**](https://github.com/ahmetselmancloud/decompile-studio/releases/latest)
 
 [How it works](#how-it-works) · [Features](#features) · [Quick start](#quick-start) · [Models](#models) · [Privacy](#security-and-privacy)
 
@@ -22,18 +24,20 @@
 <br />
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="REA Studio opens a small DLL, the model reads the function and explains how the hidden note is decrypted" width="100%" />
+  <img src="docs/assets/demo.gif" alt="Decompile Studio opens a small DLL, the model reads the function and explains how the hidden note is decrypted" width="100%" />
 </p>
 
-<p align="center"><sub>Real recording with a 31B model. The two-minute wait is sped up. The answer matches the <a href="examples/secret-note/secret_note.c">source code</a> of the example.</sub></p>
+<p align="center"><sub>Real recording with a 31B model. The three-minute wait is sped up. The answer matches the <a href="examples/secret-note/secret_note.c">source code</a> of the example.</sub></p>
 
-> REA Studio is an independent project. It uses the open-source [`rea-agents`](https://github.com/morluto/rea) package but is not affiliated with or endorsed by the REA team. Download it only from [this repository](https://github.com/ahmetselmancloud/rea-studio/releases).
+> Decompile Studio was called REA Studio until v1.6.2. It is an independent project. It uses the open-source [`rea-agents`](https://github.com/morluto/rea) package but is not affiliated with or endorsed by the REA team. Download it only from [this repository](https://github.com/ahmetselmancloud/decompile-studio/releases).
 
 ## How it works
 
 1. **Open a program.** A built-in analyzer lists its functions, strings and imports, usually in under a second.
 2. **Ask in plain language.** The model looks up functions, reads the disassembly and follows references with read-only tools.
 3. **Check the answer.** Addresses, numbers and names in the answer are compared with the code that was read. Anything that is not found there is marked as unverified.
+
+It explains the code; it does not give you back the original source files.
 
 The check has a limit: it shows that a number or name really appears in the code, not that the explanation is right. For that, turn on the optional reviewer: a second pass by a larger model that looks for statements the code contradicts and shows the line.
 
@@ -60,21 +64,21 @@ The check has a limit: it shows that a number or name really appears in the code
 
 ### Option A: Download the release
 
-1. Download `REA-Studio-v1.6.2-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/rea-studio/releases/latest).
+1. Download `Decompile-Studio-v1.6.3-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/decompile-studio/releases/latest).
 2. Extract the archive.
-3. Run `REA Studio.exe`. The build is not code-signed, so Windows SmartScreen may warn you.
+3. Run `Decompile Studio.exe`. The build is not code-signed, so Windows SmartScreen may warn you.
 
 ### Option B: Run from source
 
 ```bash
-git clone https://github.com/ahmetselmancloud/rea-studio.git
-cd rea-studio
+git clone https://github.com/ahmetselmancloud/decompile-studio.git
+cd decompile-studio
 npm install
 npm run build:core   # needs Rust; builds native/rea-core
 npm start
 ```
 
-Run the test suite (225 automated tests) and build a package:
+Run the test suite (226 automated tests) and build a package:
 
 ```bash
 npm test
@@ -145,10 +149,10 @@ These are guidelines from a few small tests, not a benchmark. Local models keep 
 
 ## Built with
 
-Electron 45, Node.js 22.13+, a Rust analysis core (`native/rea-core`), SQLite, and the [`rea-agents`](https://github.com/morluto/rea) MCP server. Check the quality yourself with `npm test` (225 tests) and `npm run eval` (60 questions with known answers, needs `objdump`).
+Electron 45, Node.js 22.13+, a Rust analysis core (`native/rea-core`), SQLite, and the [`rea-agents`](https://github.com/morluto/rea) MCP server. Check the quality yourself with `npm test` (226 tests) and `npm run eval` (60 questions with known answers, needs `objdump`).
 
 The app is available in English and Turkish.
 
 ## License
 
-[MIT](LICENSE). Bug reports and ideas are welcome in [Issues](https://github.com/ahmetselmancloud/rea-studio/issues).
+[MIT](LICENSE). Bug reports and ideas are welcome in [Issues](https://github.com/ahmetselmancloud/decompile-studio/issues).

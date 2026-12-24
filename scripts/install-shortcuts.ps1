@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 if (-not $ExePath) {
-    $ExePath = Join-Path $PSScriptRoot "..\release\REA Studio-win32-x64\REA Studio.exe"
+    $ExePath = Join-Path $PSScriptRoot "..\release\Decompile Studio-win32-x64\Decompile Studio.exe"
 }
 $ExePath = [System.IO.Path]::GetFullPath($ExePath)
 if (-not (Test-Path $ExePath)) {
@@ -27,24 +27,24 @@ function New-AppShortcut([string]$linkPath) {
     $shortcut.TargetPath = $ExePath
     $shortcut.WorkingDirectory = $appDir
     $shortcut.IconLocation = $iconLocation
-    $shortcut.Description = "REA Studio"
+    $shortcut.Description = "Decompile Studio"
     $shortcut.WindowStyle = 1
     $shortcut.Save()
     Write-Output "  OK: $linkPath (Icon: $iconLocation)"
 }
 
 $desktop = [Environment]::GetFolderPath("Desktop")
-New-AppShortcut (Join-Path $desktop "REA Studio.lnk")
+New-AppShortcut (Join-Path $desktop "Decompile Studio.lnk")
 
 if (-not $NoStartMenu) {
     $startMenu = Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs"
     New-Item -ItemType Directory -Force -Path $startMenu | Out-Null
-    New-AppShortcut (Join-Path $startMenu "REA Studio.lnk")
+    New-AppShortcut (Join-Path $startMenu "Decompile Studio.lnk")
 }
 
 if (-not $NoStartup) {
     $startup = [Environment]::GetFolderPath("Startup")
-    New-AppShortcut (Join-Path $startup "REA Studio.lnk")
+    New-AppShortcut (Join-Path $startup "Decompile Studio.lnk")
 }
 
 # Flush Windows Explorer shell icon cache so Desktop & Start Menu reflect the new icon immediately

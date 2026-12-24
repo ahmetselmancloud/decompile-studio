@@ -1,4 +1,4 @@
-// REA Studio — config / denge dosyası çıkarımı.
+// Decompile Studio — config / denge dosyası çıkarımı.
 //
 // JSON (ScriptableObject benzeri), CSV ve XML içeriklerindeki sayıları yollarıyla
 // birlikte arar. Bulunan her sayı kanıt defterine yazılmaya hazır bir kaynak

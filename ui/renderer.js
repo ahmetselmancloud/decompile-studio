@@ -279,7 +279,7 @@ function applyModelIdentity({ modelLabel = "", modelShortLabel = "", appVersion 
     if (els.brandVersion) els.brandVersion.textContent = `v${state.appVersion}`;
   }
   if (els.brandSub) {
-    els.brandSub.innerHTML = `${escapeHtml(short)} <span class="brand-dot">·</span> Reverse Engineer Anything`;
+    els.brandSub.innerHTML = `${escapeHtml(short)} <span class="brand-dot">·</span> Reverse engineering`;
     els.brandSub.title = full;
   }
   const welcomeText = `${full} ve REA birlikte çalışır: decompile edilmiş gerçek kodu bulur, akışı adım adım anlatır ve kanıtı sağ panelde toplar.`;
@@ -294,7 +294,7 @@ function applyModelIdentity({ modelLabel = "", modelShortLabel = "", appVersion 
     for (const el of root.querySelectorAll(".small-model-note")) el.classList.toggle("hidden", !smallModel);
   }
   if (els.llmPill) els.llmPill.title = full;
-  document.title = `REA Studio — ${short} & REA`;
+  document.title = `Decompile Studio — ${short}`;
   refreshChatRoleLabels();
 }
 
@@ -2940,7 +2940,7 @@ async function init() {
 }
 
 init().catch((err) => {
-  console.error("REA Studio init hatası:", err);
+  console.error("Decompile Studio init hatası:", err);
 });
 
 // Clean Room / Deep Mode, Lazy Ghidra & Rebuild Studio

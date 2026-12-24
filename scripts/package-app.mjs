@@ -3,10 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import { packager } from "@electron/packager";
+import { packagedDataRoot } from "../config/defaults.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_DIR = path.join(ROOT, "release");
-const APP_NAME = "REA Studio";
+const APP_NAME = "Decompile Studio";
 const APP_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
 
 const CORE_EXE = path.join(ROOT, "native", "rea-core", "target", "release", "rea-core.exe");
@@ -26,10 +27,10 @@ const [appDir] = await packager({
   prune: true,
   icon: path.join(ROOT, "build", "icon.ico"),
   appVersion: APP_VERSION,
-  appCopyright: "REA Studio",
+  appCopyright: "Decompile Studio",
   win32metadata: {
-    CompanyName: "REA Studio",
-    FileDescription: "REA Studio - Tersine Muhendislik ve Arastirma Asistani",
+    CompanyName: "Decompile Studio",
+    FileDescription: "Decompile Studio - Tersine Muhendislik ve Arastirma Asistani",
     ProductName: APP_NAME,
     InternalName: APP_NAME,
     OriginalFilename: `${APP_NAME}.exe`,
@@ -42,7 +43,7 @@ const [appDir] = await packager({
     /^\/scripts($|\/)/,
     /^\/build($|\/)/,
     /^\/\.git($|\/)/,
-    /^\/REA Studio\.bat$/,
+    /^\/Decompile Studio\.bat$/,
     /^\/package-lock\.json$/,
     /^\/config\/user-settings\.json$/,
   ],
@@ -59,8 +60,8 @@ fs.copyFileSync(CORE_EXE, path.join(binDir, "rea-core.exe"));
 const coreHash = crypto.createHash("sha256").update(fs.readFileSync(CORE_EXE)).digest("hex");
 fs.writeFileSync(path.join(binDir, "rea-core.sha256"), `${coreHash}  rea-core.exe\n`);
 
-// Kullanıcı verileri (sohbetler, projeler, kanıtlar) %APPDATA%\REA Studio
+// Kullanıcı verileri (sohbetler, projeler, kanıtlar) %APPDATA%\Decompile Studio
 // altında tutulur; yeniden paketleme bu verilere dokunmaz.
 console.log("[2/2] Hazır.");
 console.log(`      Uygulama: ${exePath}`);
-console.log(`      Veriler : ${path.join(process.env.APPDATA || "", "REA Studio")}`);
+console.log(`      Veriler : ${packagedDataRoot(process.env.APPDATA || "")}`);

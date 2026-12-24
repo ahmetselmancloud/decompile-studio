@@ -1,4 +1,4 @@
-// REA Studio — cache.db: sıkıştırılmış decompile önbelleği + karantina.
+// Decompile Studio — cache.db: sıkıştırılmış decompile önbelleği + karantina.
 // Tümüyle türetilmiş veridir; en uzun süredir kullanılmayan kayıtlar tavan aşılınca silinir.
 
 import fs from "node:fs";

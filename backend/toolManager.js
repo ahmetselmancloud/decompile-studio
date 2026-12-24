@@ -175,7 +175,7 @@ export async function detectExternalTools(currentSettings = {}) {
 async function fetchJson(url) {
   const res = await fetch(url, {
     signal: AbortSignal.timeout(6000),
-    headers: { Accept: "application/json", "User-Agent": "REA-Studio" }
+    headers: { Accept: "application/json", "User-Agent": "Decompile-Studio" }
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

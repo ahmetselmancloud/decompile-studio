@@ -11,13 +11,16 @@ export const PROJECT_ROOT = path.resolve(__dirname, "..");
 // korunur: proje klasöründeki workspace/config kullanılır.
 const ELECTRON_RUNTIME = Boolean(process.versions.electron);
 export const IS_PACKAGED = ELECTRON_RUNTIME && !process.defaultApp;
+/** Uygulama v1.6.2'ye kadar "REA Studio" adındaydı; o klasör varsa sohbet ve projeler kaybolmasın diye kullanılmaya devam eder. */
+export function packagedDataRoot(appData) {
+  const legacy = path.join(appData, "REA Studio");
+  return fs.existsSync(legacy) ? legacy : path.join(appData, "Decompile Studio");
+}
+
 export const DATA_ROOT = process.env.REA_STUDIO_DATA_DIR
   ? path.resolve(process.env.REA_STUDIO_DATA_DIR)
   : IS_PACKAGED
-    ? path.join(
-        process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"),
-        "REA Studio",
-      )
+    ? packagedDataRoot(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"))
     : PROJECT_ROOT;
 export const WORKSPACE_DIR = path.join(DATA_ROOT, "workspace");
 export const PULLS_DIR = path.join(WORKSPACE_DIR, "pulls");

@@ -1,4 +1,4 @@
-// REA Studio — kalıcı Ghidra süreci: hedef başına en fazla bir JVM, satır başına bir JSON.
+// Decompile Studio — kalıcı Ghidra süreci: hedef başına en fazla bir JVM, satır başına bir JSON.
 // Süreç `rea-core.exe guard --stdin` altında çalışır; koruyucu ölünce tüm ağaç kapanır.
 
 import { spawnGuardedProcess } from "./workerGuard.js";

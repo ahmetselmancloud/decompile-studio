@@ -1,4 +1,4 @@
-// REA Studio — Windows Job Object bellek tavanlı + kill-on-close worker çalıştırıcısı.
+// Decompile Studio — Windows Job Object bellek tavanlı + kill-on-close worker çalıştırıcısı.
 // Yalnızca bu modülün başlattığı alt analiz süreçlerini (Ghidra, Rizin vb.) sınırlar ve sonlandırır.
 
 import { spawn } from "node:child_process";

@@ -1,4 +1,4 @@
-// REA Studio — XREF: "bu metodu kim çağırıyor, hangi sabitleri okuyor?".
+// Decompile Studio — XREF: "bu metodu kim çağırıyor, hangi sabitleri okuyor?".
 //
 // REA MCP `xrefs` aracının döndürdüğü ham kayıtları ayıklar (import stub'ları
 // öne alır), kopyaları atar ve hem metin listesi hem de basit HTML ağaç grafiği

@@ -1,4 +1,4 @@
-// REA Studio — web kaynağı okuyucu.
+// Decompile Studio — web kaynağı okuyucu.
 //
 // URL → başlık, temiz metin, canonical URL, tarih, hash. Zaman aşımı,
 // yönlendirme sınırı, boyut sınırı ve HTML temizleme bu modülde. Bilinmeyen
@@ -11,7 +11,7 @@ import crypto from "node:crypto";
 export const MAX_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_TIMEOUT_MS = 15_000;
 export const MAX_REDIRECTS = 5;
-export const USER_AGENT = "REA-Studio/1.0 (source-research-evidence-snapshot)";
+export const USER_AGENT = "Decompile-Studio/1.0 (source-research-evidence-snapshot)";
 
 export function normalizeUrl(raw) {
   let url = null;

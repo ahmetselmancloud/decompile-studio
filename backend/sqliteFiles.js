@@ -1,4 +1,4 @@
-// REA Studio — SQLite dosyaları için ortak bütünlük ve taşıma yardımcıları.
+// Decompile Studio — SQLite dosyaları için ortak bütünlük ve taşıma yardımcıları.
 
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";

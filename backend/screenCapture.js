@@ -1,4 +1,4 @@
-// REA Studio — ADB ekran görüntüsü yakalama.
+// Decompile Studio — ADB ekran görüntüsü yakalama.
 //
 // `adb -s <cihaz> exec-out screencap -p` çıktısı doğrudan PNG olarak proje
 // klasörüne yazılır; dosya yolu ve hash kanıt meta'sına gider. Cihaz/emülatör

@@ -1,4 +1,4 @@
-// REA Studio — kanıt kaynak adaptörleri.
+// Decompile Studio — kanıt kaynak adaptörleri.
 //
 // Web/OCR/manuel/işaretleme/gözlem kaynakları aynı sözleşmeye normalize edilir:
 // { kind, title, source, content, capturedAt, meta }. Her adaptör aynı alanları

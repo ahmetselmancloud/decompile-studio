@@ -1,16 +1,16 @@
-# REA Studio — Proje Hafızası
+# Decompile Studio — Proje Hafızası
 
 ## Amaç ve Teknoloji Yığını
 - **Amaç:** Kanıt odaklı Windows masaüstü tersine mühendislik, Clean Room inceleme ve Rebuild çalışma alanı.
 - **Yığın:** Electron 45 · Node.js 20+ (ESM, `node:sqlite` + FTS5) · `rea-agents` MCP (288 araç) · Vanilla HTML/CSS/JS arayüz (`ui/`).
-- **Veri Kökü:** Geliştirmede `workspace/`, paketli uygulamada `%APPDATA%\REA Studio\workspace` (veya `REA_STUDIO_DATA_DIR`).
+- **Veri Kökü:** Geliştirmede `workspace/`, paketli uygulamada `%APPDATA%\Decompile Studio\workspace`, eski kurulumda `%APPDATA%\REA Studio\workspace` (veya `REA_STUDIO_DATA_DIR`).
 
 ## Komutlar
 - Başlat (dev): `npm start`
-- Test (225 otomatik test; önce `npm run build:core`): `npm test` · Rust: `cargo test --manifest-path native/rea-core/Cargo.toml`
+- Test (226 otomatik test; önce `npm run build:core`): `npm test` · Rust: `cargo test --manifest-path native/rea-core/Cargo.toml`
 - Doğruluk ölçümü (60 soru, `objdump` gerekir): `npm run eval` · Performans: `node scripts/scale-benchmark.mjs`
 - İkon üret (tek kaynak `build/icon-master.png` → PNG/ICO/UI/Docs): `npm run icon`
-- Paketle: `npm run package` → `release/REA Studio-win32-x64/REA Studio.exe`
+- Paketle: `npm run package` → `release/Decompile Studio-win32-x64/Decompile Studio.exe`
 - Kısayolları güncelle + ikon önbelleğini yenile: `npm run shortcuts`
 
 ## Tasarım ve Kod Kuralları

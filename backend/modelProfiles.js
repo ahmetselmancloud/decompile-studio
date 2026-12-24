@@ -1,4 +1,4 @@
-// REA Studio — çoklu model profili.
+// Decompile Studio — çoklu model profili.
 //
 // Aynı yerel model farklı sıcaklıklarla iki role hizmet verir: hızlı,
 // deterministik çıkarıcı ve akıcı açıklayıcı. Farklı model dosyası için

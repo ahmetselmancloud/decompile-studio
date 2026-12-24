@@ -1,4 +1,4 @@
-// REA Studio — oturum kalıcılığı.
+// Decompile Studio — oturum kalıcılığı.
 //
 // `CodeEvidenceStore` bellekte çalışmaya devam eder; bu sınıf onu `ProjectStore`
 // üzerinden SQLite'a bağlar. Hedef açıldığında proje oluşturur/yükler, sepeti,

@@ -1,4 +1,4 @@
-// REA Studio — OCR adaptörü (Tesseract TSV).
+// Decompile Studio — OCR adaptörü (Tesseract TSV).
 //
 // Tesseract yoksa çağıran taraf manuel transkripte düşer; bu modül "bozuk geri
 // dönüş" üretmez, net `TESSERACT_MISSING`/`OCR_FAILED` hatası verir. Çıktı:

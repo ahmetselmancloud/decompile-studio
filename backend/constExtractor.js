@@ -1,4 +1,4 @@
-// REA Studio — sabit / alan / enum çıkarımı.
+// Decompile Studio — sabit / alan / enum çıkarımı.
 //
 // Decompile edilmiş kodda "değeri istemcide açık mı, yoksa sunucudan mı
 // geliyor?" ayrımını yapar. Kural basit ve dürüsttür: tip + ad + atama

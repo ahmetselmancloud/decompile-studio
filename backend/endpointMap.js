@@ -1,4 +1,4 @@
-// REA Studio — ağ ucu haritası.
+// Decompile Studio — ağ ucu haritası.
 //
 // Kod artifact'lerindeki string'lerden endpoint listesi çıkarır; hiçbir ağ
 // isteği atılmaz. Yalnızca okuma yapılır.

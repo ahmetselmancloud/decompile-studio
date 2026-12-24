@@ -1,4 +1,4 @@
-# REA Studio — Yol Haritası
+# Decompile Studio — Yol Haritası
 
 > **Kuzey yıldızı:** Her cevabın bir kaynağı olsun; kaynağı olmayan sayı tabloya ve dışa aktarmaya girmesin.
 >

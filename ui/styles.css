@@ -1,4 +1,4 @@
-/* REA Studio — ui/styles.css — Part 1 */
+/* Decompile Studio — ui/styles.css — Part 1 */
 
 :root,
 html[data-theme="dark"] {
@@ -731,7 +731,7 @@ body[data-view="knowledge"] .code-items-list{max-height:none;border-bottom:0;bor
 .settings-card .modal-body{padding-top:12px}
 /* ===== v1.4.1 UX Refinements (Topbar, Mode, Collapsible Panels, Composer, Tabs, Tools) ===== */
 /* ============================================================
-   REA Studio — Museum-grade refinement block
+   Decompile Studio — Museum-grade refinement block
    ============================================================ */
 
 /* ---------- 1. Mode switcher ---------- */

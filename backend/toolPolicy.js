@@ -1,4 +1,4 @@
-// REA Studio — kontrol akışı ile hedef verisini ayıran araç politikası (CaMeL yaklaşımı).
+// Decompile Studio — kontrol akışı ile hedef verisini ayıran araç politikası (CaMeL yaklaşımı).
 // Tur içinde güvenilmeyen veri okunduktan sonra salt-okuma listesinde olmayan her araç
 // (yazma, ağ, süreç, ADB ve bilinmeyen adlar) kullanıcının açık onayını ister.
 

@@ -1,4 +1,4 @@
-// REA Studio — kalıcı proje deposu.
+// Decompile Studio — kalıcı proje deposu.
 //
 // Kanıt, iddia, kod artifact'i, sohbet ve aktivite kayıtlarını tek bir SQLite
 // dosyasında (project.db) tutar. Kullanıcı verisidir: her yazma diske zorlanır, günde bir

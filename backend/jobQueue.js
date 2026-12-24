@@ -1,4 +1,4 @@
-// REA Studio — arka plan iş kuyruğu.
+// Decompile Studio — arka plan iş kuyruğu.
 //
 // Ghidra, OCR, web çekme gibi uzun işler arayüzü kilitlemeden burada çalışır.
 // Her iş ilerleme, süre, hata ve iptal bilgisi taşır; iptal edilen işin sonucu

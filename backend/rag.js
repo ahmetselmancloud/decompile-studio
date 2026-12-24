@@ -1,4 +1,4 @@
-// REA Studio — yerel RAG (FTS5/BM25 ile seçicilik).
+// Decompile Studio — yerel RAG (FTS5/BM25 ile seçicilik).
 //
 // Uzun kanıt ve kod artifact'lerinden yalnızca ilgili kırıkları modele verecek
 // kadarını seçer. Tahmini token = karakter / 4; bütçe dahildir.

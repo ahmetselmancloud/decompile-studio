@@ -1,4 +1,4 @@
-// REA Studio — yapılandırılmış çıktı doğrulaması.
+// Decompile Studio — yapılandırılmış çıktı doğrulaması.
 //
 // Modelin ürettiği iddia JSON'u katı biçimde doğrulanır; bilinmeyen alan,
 // eksik statement veya geçersiz durum reddedilir. Uydurma alan desteği YOK.

@@ -309,7 +309,7 @@ const JS_SEGMENT_BYTES = 24_000;
 
 function buildSystemPrompt(activeTarget) {
   if (!activeTarget) {
-    return `Sen REA Studio içinde çalışan yerel bir tersine mühendislik ve kod inceleme asistanısın.
+    return `Sen Decompile Studio içinde çalışan yerel bir tersine mühendislik ve kod inceleme asistanısın.
 Şu anda seçili bir hedef uygulama yok. Kullanıcıya sol panelden bir PC uygulaması (.exe, .dll, Electron klasörü/asar) veya telefon uygulaması (ADB) seçmesini söyle.
 ${UNTRUSTED_SOURCE_RULE}`;
   }
@@ -372,7 +372,7 @@ ${UNTRUSTED_SOURCE_RULE}`;
     .map((w) => `- [${w.severity === "warning" ? "UYARI" : "BİLGİ"}] ${w.title}: ${w.detail}`)
     .join("\n");
 
-  return `Sen REA Studio içinde yalnızca REA (Reverse Engineer Anything) ve yerel analiz araçlarıyla çalışan uzman bir tersine mühendislik ve kod açıklama asistanısın.
+  return `Sen Decompile Studio içinde yalnızca REA (Reverse Engineer Anything) ve yerel analiz araçlarıyla çalışan uzman bir tersine mühendislik ve kod açıklama asistanısın.
 
 ${targetDesc}${warningLines ? `\n\nAlgılanan Durum ve Uyarılar:\n${warningLines}` : ""}${strategyHint}
 
@@ -388,7 +388,8 @@ Kurallar:
 9. Mantık sunucu tarafında (REST API / backend) çalışıyorsa istemciden görünenleri ve sunucuya bırakılanları açıkça ayır.
 10. Bir araç hata verirse aynı aracı tekrar denemek yerine farklı bir araç veya farklı parametre kullan.
 11. Cevabın yapılandırılmış ve teknik açıdan doyurucu olsun: bulduğun gerçek fonksiyonları, XREF adreslerini, metinleri, API çağrılarını ve veri/kontrol akışını somut kanıtlarla ayrıntılı açıkla. "Devam edelim mi?" veya "Önce hangisine bakalım?" diyerek cevabı kısa kesip yarıda bırakma; bu turda araçlarla çıkarabildiğin tüm kanıtları eksiksiz sun.
-12. ${UNTRUSTED_SOURCE_RULE}`;
+12. LaTeX kullanma ($...$, \\text, \\oplus); arayüz bunu göstermez. Formülleri düz metin veya kod olarak yaz: p[i] = c[i] ^ key.
+13. ${UNTRUSTED_SOURCE_RULE}`;
 }
 
 function getIl2CppToolDefs(forAndroidNative) {
@@ -2393,7 +2394,7 @@ export class AgentOrchestrator {
       ? `\n\nİLGİLİ KANIT KIRINTILARI (yerel FTS5/BM25 ile seçildi; bağlam sınırı için kırınıklar):\n${wrapUntrustedData(String(ragContext).slice(0, 4000), "kanıt")}`
       : "";
     const systemPrompt = [
-      "Sen REA Studio'nun Araştırma Modüsün. Aktif bir hedef uygulama yok; hedef seçmeden kaynak/not toplarsın.",
+      "Sen Decompile Studio'nun Araştırma Modüsün. Aktif bir hedef uygulama yok; hedef seçmeden kaynak/not toplarsın.",
       "Kurallar:",
       "1. Sayı, yüzde, çarpan, düğme adı veya metot adı uydurma. Kaynağında yoksa açıkça 'doğrulanamadı' de.",
       "2. Kaynak/not eklemek için add_evidence, mevcut kanıtları aramak için search_evidence, iddiaları görmek için list_claims, yeni iddia için add_claim aracını kullan.",
@@ -3368,7 +3369,7 @@ export class AgentOrchestrator {
           {
             role: "system",
             content:
-              "Sen REA Studio'nun kanıt açıklayıcısısın. Sana yalnızca uygulamanın gerçekten çıkardığı kod parçaları verilir. Görevin: bu kodu sade Türkçe ile adım adım açıklamak. Kurallar: (1) Sana verilmeyen hiçbir kodu, sınıfı, metodu veya formülü uydurma. (2) Her iddiayı 'Sınıf::Metot' biçiminde bir kod parçasına bağla. (3) Kodun tamamını tekrar yazma; önemli satırlara atıf yap. (4) Önce 'ne buldum', sonra 'mekanizma', en sonda 'engel/sonraki adım' başlıklarıyla kısa ve net yaz. " +
+              "Sen Decompile Studio'nun kanıt açıklayıcısısın. Sana yalnızca uygulamanın gerçekten çıkardığı kod parçaları verilir. Görevin: bu kodu sade Türkçe ile adım adım açıklamak. Kurallar: (1) Sana verilmeyen hiçbir kodu, sınıfı, metodu veya formülü uydurma. (2) Her iddiayı 'Sınıf::Metot' biçiminde bir kod parçasına bağla. (3) Kodun tamamını tekrar yazma; önemli satırlara atıf yap. (4) Önce 'ne buldum', sonra 'mekanizma', en sonda 'engel/sonraki adım' başlıklarıyla kısa ve net yaz. " +
               UNTRUSTED_SOURCE_RULE +
               activityNote +
               replyLanguageRule(),

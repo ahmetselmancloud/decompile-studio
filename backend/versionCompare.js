@@ -1,4 +1,4 @@
-// REA Studio — iki sürüm karşılaştırma.
+// Decompile Studio — iki sürüm karşılaştırma.
 //
 // İki kaynak klasörü dosya bazında, sonra sayı ve string bazında karşılaştırır.
 // "Denge değişmiş olabilir" raporu üretir; hiçbir dosya değiştirilmez.

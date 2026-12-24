@@ -5,8 +5,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import hljs from "highlight.js";
 import {
+  DATA_ROOT,
   discoverLocalModels,
   ensureWorkspaceDirs,
+  IS_PACKAGED,
   loadSettings,
   saveSettings,
   WORKSPACE_DIR,
@@ -437,7 +439,7 @@ function createWindow() {
       symbolColor: initialTheme.symbol,
       height: titlebarHeight(),
     },
-    title: `REA Studio - ${modelIdentityPayload().modelShortLabel} & REA`,
+    title: `Decompile Studio - ${modelIdentityPayload().modelShortLabel}`,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -467,6 +469,9 @@ function createWindow() {
 if (process.platform === "win32") {
   app.setAppUserModelId("com.reastudio.app");
 }
+
+// Tema gibi arayüz tercihleri de veri klasöründe kalır; eski sürümle aynı klasör tek örnek kilidini de paylaştırır.
+if (IS_PACKAGED) app.setPath("userData", DATA_ROOT);
 
 // Masaüstü/başlangıç kısayolundan ikinci kez açılırsa yeni süreç başlatma;
 // mevcut pencereyi öne getir (özellikle GPU modeli iki kez yüklenmesin).
@@ -596,7 +601,7 @@ ipcMain.handle("app:save-settings", async (_ev, partial) => {
   }
   const identity = modelIdentityPayload();
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.setTitle(`REA Studio - ${identity.modelShortLabel} & REA`);
+    mainWindow.setTitle(`Decompile Studio - ${identity.modelShortLabel}`);
   }
   return { settings: currentSettings, ...identity };
 });
@@ -668,7 +673,7 @@ ipcMain.handle("app:start-engines", async () => {
   // başlık ve arayüz etiketleri bu gerçek kimlikle yenilenir.
   const identity = modelIdentityPayload();
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.setTitle(`REA Studio - ${identity.modelShortLabel} & REA`);
+    mainWindow.setTitle(`Decompile Studio - ${identity.modelShortLabel}`);
   }
   emitToUi("model:identity", identity);
   return {

@@ -1,4 +1,4 @@
-// REA Studio — UI akışı: düğme → handler → servis → ağ ucu zinciri.
+// Decompile Studio — UI akışı: düğme → handler → servis → ağ ucu zinciri.
 //
 // REA `analyze_function` çıktısını (çağrılar + baktığı stringler) alır, zinciri
 // zincir düğümleriyle kurar ve hem HTML grafiği hem de kopyalanabilir Markdown

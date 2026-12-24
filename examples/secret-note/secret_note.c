@@ -1,4 +1,4 @@
-/* Practice target for REA Studio: the note is stored encrypted, so it does not show up in a strings search.
+/* Practice target for Decompile Studio: the note is stored encrypted, so it does not show up in a strings search.
  * Build: gcc -O1 -s -shared -o secret_note.dll secret_note.c */
 #include <stddef.h>
 

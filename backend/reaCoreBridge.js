@@ -1,4 +1,4 @@
-// REA Studio — rea-core.exe (Rust) köprüsü.
+// Decompile Studio — rea-core.exe (Rust) köprüsü.
 // Her çağrı spawnGuardedProcess ile bellek/süre tavanı altında ayrı süreçte çalışır.
 
 import { locateReaCore, resolveReaCore, spawnGuardedProcess } from "./workerGuard.js";
