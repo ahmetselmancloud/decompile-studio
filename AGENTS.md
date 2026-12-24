@@ -7,7 +7,7 @@
 
 ## Komutlar
 - Başlat (dev): `npm start`
-- Test (226 + 73 otomatik test; önce `npm run build:core`): `npm test` · Rust: `cargo test --manifest-path native/rea-core/Cargo.toml`
+- Test (226 + 74 otomatik test; önce `npm run build:core`): `npm test` · Rust: `cargo test --manifest-path native/rea-core/Cargo.toml`
 - Doğruluk ölçümü (60 soru, `objdump` gerekir): `npm run eval` · Performans: `node scripts/scale-benchmark.mjs`
 - İkon üret (tek kaynak `build/icon-master.png` → PNG/ICO/UI/Docs): `npm run icon`
 - Paketle: `npm run package` → `release/Decompile Studio-win32-x64/Decompile Studio.exe`

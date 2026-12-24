@@ -69,3 +69,19 @@ test("a|b araması her seçeneği ayrı arar; yokluk iddiasını tek eşleşme �
   const [v] = await verifyClaims([absence], { indexStore: store, coverage: { stageL2: 1 }, moduleId: id });
   assert.equal(v.verdict, "refuted");
 });
+
+test("boşluk veya virgülle ayrılmış kelimeler yalnızca ifade bulunamazsa ayrı aranır", async () => {
+  const names = ["deflateInit", "inflateEnd", "operator new"];
+  const search = (tool, pattern, shape = (matches) => ({ matches })) =>
+    searchAlternatives(tool, { pattern }, async (a) => shape(names.filter((n) => n.includes(a.pattern))));
+  assert.deepEqual((await search("search_functions", "deflate, inflate cipher")).counts, { deflate: 1, inflate: 1, cipher: 0 });
+  assert.deepEqual(await search("search_functions", "operator new"), { matches: ["operator new"] });
+  assert.deepEqual(await search("search_functions", "aes cipher"), { matches: [] });
+  assert.deepEqual((await search("search_functions", "aes|deflate inflate")).counts, { aes: 0, "deflate inflate": 2 });
+  const trace = (m) => ({ matching_functions: m, matching_strings: [], sections: [1, 2] });
+  assert.deepEqual((await search("trace_feature", "deflate|aes", trace)).counts, { deflate: 1, aes: 0 });
+  // Adı silinmiş dosyada dönen "en büyük fonksiyonlar" ve reddedilen sorgu eşleşme sayılmaz.
+  const stripped = (m) => (m.length ? { matches: m } : { matches: ["fcn.1"], total: 1, fallback: true });
+  assert.deepEqual((await search("search_functions", "aes|deflate", stripped)).counts, { aes: 0, deflate: 1 });
+  assert.deepEqual((await search("search_classes", "iv|x", () => ({ error: "kısa" }))).counts, { iv: null, x: null });
+});

@@ -503,6 +503,7 @@ export const EN = {
   "Doğrulanamayan çağrı kenarı": "Unverified call edge",
   "Doğrulanamayan sayı/ifade": "Unverified number/phrase",
   "Yanlış fonksiyon boyutu": "Wrong function size",
+  "İfade bütün olarak bulunamadı; kelimeler ayrı ayrı arandı.": "The full phrase wasn't found; each word was searched separately.",
   "başka fonksiyonun boyutu": "size of another function",
   "{} boyutu {} değil {} bayt": "{0} is {2} bytes, not {1}",
   "Doğrulandı": "Verified",

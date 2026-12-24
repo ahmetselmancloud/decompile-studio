@@ -232,7 +232,7 @@ export const handlers = {
       }
       return {
         source: target.rizinReady ? "rizin-fast" : "pe-fast",
-        ...(note ? { note } : {}),
+        ...(note ? { note, fallback: true } : {}),
         matches,
         total: matches.length,
       };
