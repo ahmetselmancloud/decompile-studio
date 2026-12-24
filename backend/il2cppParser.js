@@ -845,6 +845,7 @@ export class Il2CppIndex {
     const combined = [...gameMatches, ...sdkMatches].slice(0, limit);
     return {
       total_indexed_types: this.types.length,
+      match_count: gameMatches.length + sdkMatches.length,
       game_match_count: gameMatches.length,
       sdk_match_count: sdkMatches.length,
       matches: combined,
@@ -864,13 +865,12 @@ export class Il2CppIndex {
       if (s.toLowerCase().includes(q)) {
         if (seen.has(s)) continue;
         seen.add(s);
-        matches.push({ index: i, value: s });
-        if (matches.length >= limit) break;
+        if (matches.length < limit) matches.push({ index: i, value: s });
       }
     }
     return {
       total_literals: list.length,
-      match_count: matches.length,
+      match_count: seen.size,
       matches,
     };
   }

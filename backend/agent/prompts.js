@@ -57,7 +57,7 @@ ${UNTRUSTED_SOURCE_RULE}`;
     }
   } else if (activeTarget.kind === "electron") {
     targetDesc += `\nFormat: ${activeTarget.format} | Dosya Sayısı: ${activeTarget.files?.length || 0}`;
-    strategyHint = `\nSTRATEJİ: search_files / trace_feature ile ilgili JS/TS dosyalarını bul ve read_source_file ile gerçek kodu oku.`;
+    strategyHint = `\nSTRATEJİ: Önce search_code ile kod içinde metin, sayı veya ad ara; dosya adı biliniyorsa search_files kullan, sonra read_source_file ile gerçek kodu oku.`;
   } else if (activeTarget.kind === "managed") {
     targetDesc += `\nÇalışma Zamanı: ${activeTarget.runtimeHint} | Tip Sayısı: ${activeTarget.types?.length || 0}+`;
     strategyHint = `\nSTRATEJİ: search_types / search_user_strings ile sınıfı bulup inspect_types ile üyelerini ve çağrılarını incele.`;

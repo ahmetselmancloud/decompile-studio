@@ -23,6 +23,7 @@ export const READ_ONLY_TOOLS = new Set([
   "search_apk_strings",
   "search_classes",
   "search_evidence",
+  "search_code",
   "search_files",
   "search_flutter_packages",
   "search_flutter_tokens",

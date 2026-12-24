@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { preferCompatible } from "../backend/toolCompatibility.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const PROJECT_ROOT = path.resolve(__dirname, "..");
@@ -35,7 +36,7 @@ function exists(targetPath) {
   }
 }
 
-function listNewestMatch(parentDir, prefix, subFile = null) {
+function listNewestMatch(parentDir, prefix, subFile = null, prefer = (names) => names) {
   if (!exists(parentDir)) return null;
   try {
     const entries = fs
@@ -44,7 +45,7 @@ function listNewestMatch(parentDir, prefix, subFile = null) {
       .map((d) => d.name)
       .sort()
       .reverse();
-    for (const name of entries) {
+    for (const name of prefer(entries)) {
       const candidate = subFile ? path.join(parentDir, name, subFile) : path.join(parentDir, name);
       if (exists(candidate)) return candidate;
     }
@@ -140,7 +141,7 @@ export function detectEnvironmentDefaults() {
 
   const ghidraInstallDir =
     (exists(process.env.GHIDRA_INSTALL_DIR) ? process.env.GHIDRA_INSTALL_DIR : null) ||
-    listNewestMatch("C:\\Tools", "ghidra_") ||
+    listNewestMatch("C:\\Tools", "ghidra_", null, (names) => preferCompatible("ghidra", names)) ||
     "";
 
   const javaHome =
@@ -152,11 +153,12 @@ export function detectEnvironmentDefaults() {
   const reaAndroidDir = "C:\\Tools\\rea-android";
   if (exists(reaAndroidDir)) {
     try {
-      const jar = fs
+      const jars = fs
         .readdirSync(reaAndroidDir)
         .filter((f) => f.startsWith("jadx-headless-mcp") && f.endsWith(".jar"))
         .sort()
-        .reverse()[0];
+        .reverse();
+      const jar = preferCompatible("jadx", jars)[0];
       if (jar) jadxMcpJar = path.join(reaAndroidDir, jar);
     } catch {
       jadxMcpJar = "";

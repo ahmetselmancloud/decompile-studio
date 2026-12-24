@@ -68,6 +68,13 @@ export function readDirectoryTextFile(rootDir, relativePath, maxChars = 48_000) 
   };
 }
 
+/** Hedefin dosya listesindeki bir yolu, listeyi yeniden taramadan okur. */
+export function readTargetFile(target, file) {
+  const isAsar = target.format === "asar" || target.path.toLowerCase().endsWith(".asar");
+  if (isAsar) return extractFile(target.path, path.normalize(file)).toString("utf8");
+  return readDirectoryTextFile(target.path, file, Infinity).text;
+}
+
 export function listDirectorySourceFiles(rootDir, limit = 800) {
   const resolvedRoot = path.resolve(rootDir);
   const results = [];

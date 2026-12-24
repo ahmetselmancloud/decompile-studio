@@ -1,6 +1,6 @@
 import path from "node:path";
 import { truncateText, isStdioBudgetError } from "../agent/context.js";
-import { detectLanguageFromPath, readAsarTextFile, readDirectoryTextFile } from "../codeExtractor.js";
+import { detectLanguageFromPath, readAsarTextFile, readDirectoryTextFile, readTargetFile } from "../codeExtractor.js";
 import { extractSourceMapFromBundle, isMinifiedBundle, segmentJsBundle, sliceAndFormatSegment } from "../jsBundleIndexer.js";
 import { unwrapReaData } from "../targetResolver.js";
 
@@ -8,8 +8,28 @@ const JS_BUNDLE_MAX_CHARS = 64 * 1024 * 1024;
 
 const JS_SEGMENT_BYTES = 24_000;
 
+const CODE_FILE = /\.(?:[cm]?jsx?|tsx?|vue|svelte|html?|css|json|ya?ml|toml|ini|env|txt|md|xml|sql|sh|ps1|bat)$/i;
+const MAX_LINES_PER_FILE = 5;
+const MAX_CODE_MATCHES = 60;
+const SNIPPET_CHARS = 200;
+
 export function definitions(activeTarget) {
   return [
+    {
+      type: "function",
+      function: {
+        name: "search_code",
+        description: "Uygulama dosyalarının İÇİNDE düz metin arar (büyük/küçük harf duyarsız): port, URL, ayar adı, fonksiyon adı, hata metni. Dosya, satır ve kod parçası döner.",
+        parameters: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "Kodda geçen metin parçası (ör. port, listen(, https://)" },
+            path_filter: { type: "string", description: "Yalnızca yolu bu parçayı içeren dosyalarda ara (isteğe bağlı)" },
+          },
+          required: ["query"],
+        },
+      },
+    },
     {
       type: "function",
       function: {
@@ -136,6 +156,38 @@ export function readJsBundle(o, { target, args, fileRes, isAsar, recordArtifact,
 }
 
 export const handlers = {
+  async search_code({ target, args }) {
+    const query = String(args.query || "").toLowerCase();
+    if (query.length < 2) return { error: "Arama metni en az 2 karakter olmalı.", matches: [] };
+    const filter = String(args.path_filter || "").toLowerCase();
+    const files = target.files.filter((f) => CODE_FILE.test(f) && f.toLowerCase().includes(filter));
+    const matches = [];
+    let matchCount = 0;
+    let unreadable = 0;
+    // shortcut: her aramada dosyalar yeniden okunur; binlerce dosyalı uygulamada yavaşlarsa indekse alınır.
+    for (const [i, file] of files.entries()) {
+      if (i % 20 === 0) await new Promise((resolve) => setImmediate(resolve));
+      let text;
+      try {
+        text = readTargetFile(target, file);
+      } catch {
+        unreadable++;
+        continue;
+      }
+      if (!text.toLowerCase().includes(query)) continue;
+      let shown = 0;
+      for (const [n, line] of text.split(/\r?\n/).entries()) {
+        const at = line.toLowerCase().indexOf(query);
+        if (at < 0) continue;
+        matchCount++;
+        if (++shown > MAX_LINES_PER_FILE || matches.length >= MAX_CODE_MATCHES) continue;
+        const start = Math.max(0, at - SNIPPET_CHARS / 2);
+        matches.push({ file, line: n + 1, code: line.slice(start, start + SNIPPET_CHARS).trim() });
+      }
+    }
+    return { searched_files: files.length - unreadable, unreadable_files: unreadable, match_count: matchCount, matches };
+  },
+
   async search_files({ target, args }) {
     const q = String(args.query || "").toLowerCase();
     const matches = target.files.filter((f) => f.toLowerCase().includes(q));

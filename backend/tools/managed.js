@@ -131,7 +131,7 @@ export const handlers = {
       const name = typeof t === "string" ? t : t.full_name || t.name || "";
       return name.toLowerCase().includes(q);
     });
-    return { total_loaded: list.length, matches: matches.slice(0, 60) };
+    return { total_loaded: list.length, match_count: matches.length, matches: matches.slice(0, 60) };
   },
 
   async inspect_types({ o, settings, target, args, emit, recordArtifact }) {
@@ -159,6 +159,6 @@ export const handlers = {
     const list = await o._pagedManagedStrings(settings, target);
     const q = String(args.query || "").toLowerCase();
     const matches = list.filter((s) => JSON.stringify(s).toLowerCase().includes(q));
-    return { matches: matches.slice(0, 60) };
+    return { match_count: matches.length, matches: matches.slice(0, 60) };
   },
 };

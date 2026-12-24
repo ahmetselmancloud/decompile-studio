@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { PULLS_DIR, WORKSPACE_DIR } from "../config/defaults.js";
+import { jadxWarning } from "./toolCompatibility.js";
 import { listAsarEntries, listDirectorySourceFiles } from "./codeExtractor.js";
 import { Il2CppIndex } from "./il2cppParser.js";
 import { BinaryIndexStore } from "./binaryIndexStore.js";
@@ -638,6 +639,7 @@ export class TargetSession {
     this.onProgress("APK JADX ile inceleniyor (ilk yükleme birkaç saniye sürebilir)...");
     let pkgInfo = {};
     let parentEvidenceId = null;
+    let jadxUnusable = false;
     try {
       const pkgRes = await this.rea.callTool(
         settings,
@@ -651,17 +653,15 @@ export class TargetSession {
         : pkgView;
       parentEvidenceId = pkgView.parent_evidence_id || pkgRes.data?.evidence_id || null;
     } catch (pkgErr) {
-      warnings.push({
-        severity: "warning",
-        code: "apk_jadx_pkg_timeout",
-        title: "JADX paket özeti zaman aşımına uğradı (yerel APK tarayıcı ile açıldı)",
-        detail: pkgErr?.message || String(pkgErr),
-      });
+      const warning = jadxWarning(pkgErr, settings?.jadxMcpJar);
+      jadxUnusable = Boolean(warning.downloadUrl);
+      warnings.push(warning);
     }
 
     this.onProgress("Java/DEX sınıf listesi taranıyor...");
     let allClasses = [];
-    try {
+    // Yanlış JADX sürümünde ikinci çağrı da reddedilir; sınıf adları aşağıda DEX'ten okunur.
+    if (!jadxUnusable) try {
       const clsRes = await this.rea.callTool(
         settings,
         "search_android_classes",
@@ -671,12 +671,12 @@ export class TargetSession {
       const clsInfo = unwrapReaData(clsRes) || {};
       allClasses = Array.isArray(clsInfo.matches) ? clsInfo.matches : [];
     } catch (clsErr) {
-      warnings.push({
-        severity: "warning",
-        code: "apk_jadx_cls_timeout",
-        title: "JADX sınıf listesi zaman aşımına uğradı (IL2CPP / ZIP katmanı yüklendi)",
-        detail: clsErr?.message || String(clsErr),
-      });
+      const warning = jadxWarning(clsErr, settings?.jadxMcpJar);
+      if (warning.code === "apk_jadx_pkg_timeout") {
+        warning.code = "apk_jadx_cls_timeout";
+        warning.title = "JADX sınıf listesi zaman aşımına uğradı (IL2CPP / ZIP katmanı yüklendi)";
+      }
+      if (!warnings.some((w) => w.code === warning.code)) warnings.push(warning);
     }
     const packageName = pkgInfo.package_name || options.packageName || null;
 

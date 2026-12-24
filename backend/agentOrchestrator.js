@@ -52,7 +52,6 @@ export class AgentOrchestrator {
     this.managedStringsCache = null;
     this.flutterPackagesCache = null;
     this.flutterTokensCache = null;
-    this.apkStringsCache = null;
   }
 
   _limitsFor(settings) {
@@ -64,7 +63,6 @@ export class AgentOrchestrator {
     this.managedStringsCache = null;
     this.flutterPackagesCache = null;
     this.flutterTokensCache = null;
-    this.apkStringsCache = null;
   }
 
   _pagedManagedTypes(...args) {

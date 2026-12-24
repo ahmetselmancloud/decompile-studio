@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { isCompatible, preferCompatible, requiredTool } from "./toolCompatibility.js";
 
 const URLS = {
   adbZip: "https://dl.google.com/android/repository/platform-tools-latest-windows.zip",
@@ -101,7 +102,7 @@ function detectGhidra(s) {
   for (const r of roots) candidates.push(...newestDirs(r, /^ghidra_/i));
   candidates.push(path.join(HOME, "scoop", "apps", "ghidra", "current"));
   candidates.push(...newestDirs("D:\\Tools", /^ghidra_/i));
-  const p = firstExisting(candidates, isGhidra);
+  const p = firstExisting(preferCompatible("ghidra", candidates), isGhidra);
   let version = p ? (path.basename(p).match(/ghidra_(\d+\.\d+(?:\.\d+)?)/i) || [])[1] || "" : "";
   if (p && !version) {
     try {
@@ -112,7 +113,7 @@ function detectGhidra(s) {
   return { path: p, installedVersion: version };
 }
 
-function detectJava(s) {
+function detectJava(s, options) {
   const hasJava = (d) => exists(path.join(d, "bin", "java.exe"));
   const candidates = [s.javaHome, process.env.JAVA_HOME];
   for (const r of ["C:\\Tools", "C:\\Program Files\\Eclipse Adoptium", "C:\\Program Files\\Java", "C:\\Program Files\\Microsoft"]) {
@@ -121,7 +122,7 @@ function detectJava(s) {
   for (const w of where("java")) {
     if (/\\bin\\java\.exe$/i.test(w)) candidates.push(path.dirname(path.dirname(w)));
   }
-  const p = firstExisting(candidates, hasJava);
+  const p = firstExisting(preferCompatible("java", candidates, options), hasJava);
   let version = "";
   if (p) {
     const out = run(path.join(p, "bin", "java.exe"), ["-version"]);
@@ -139,7 +140,7 @@ function detectJadx(s) {
     candidates.push(...newestFiles(r, [/^jadx-headless-mcp.*\.jar$/i]));
     candidates.push(...newestFiles(r, [/^jadx.*\.jar$/i]));
   }
-  const p = firstExisting(candidates);
+  const p = firstExisting(preferCompatible("jadx", candidates));
   const version = p ? (path.basename(p).match(/(\d+\.\d+(?:\.\d+)?)/) || [])[1] || "" : "";
   return { path: p, installedVersion: version };
 }
@@ -164,12 +165,24 @@ export async function detectExternalTools(currentSettings = {}) {
     { id: "jadx", name: "JADX MCP / JADX", settingKey: "jadxMcpJar", detect: detectJadx, downloadUrl: URLS.jadxRelease, releaseUrl: URLS.jadxRelease },
     { id: "tesseract", name: "Tesseract OCR", settingKey: "tesseractPath", detect: detectTesseract, downloadUrl: URLS.tesseractRelease, releaseUrl: URLS.tesseractRelease }
   ];
+  // Gereken Java sürümünü seçilen Ghidra belirler; defs'te Ghidra Java'dan önce gelir.
+  const options = { ghidraDir: s.ghidraInstallDir };
   const tools = defs.map(({ detect, ...meta }) => {
     let r = { path: "", installedVersion: "" };
-    try { r = detect(s); } catch { /* defensive */ }
-    return { ...meta, path: r.path || "", found: !!r.path, installedVersion: r.installedVersion || "" };
+    try { r = detect(s, options); } catch { /* defensive */ }
+    if (meta.id === "ghidra" && r.path) options.ghidraDir = r.path;
+    const required = requiredTool(meta.id, options);
+    return {
+      ...meta,
+      downloadUrl: required?.url || meta.downloadUrl,
+      path: r.path || "",
+      found: !!r.path,
+      installedVersion: r.installedVersion || "",
+      requiredVersion: required?.version || "",
+      compatible: r.path ? isCompatible(meta.id, r.installedVersion, options) : null,
+    };
   });
-  return { ok: true, tools };
+  return { ok: true, tools, ghidraDir: options.ghidraDir };
 }
 
 async function fetchJson(url) {
@@ -223,19 +236,23 @@ export async function checkToolUpdates(currentSettings = {}) {
     const r = results[i];
     const ok = r.status === "fulfilled" && r.value;
     const latestVersion = ok ? r.value.version || "" : "";
-    const downloadUrl = (ok && r.value.url) || tool.downloadUrl;
+    // REA'nın kabul etmediği yeni sürüm önerilmez; indirme gereken sürüme gider.
+    const latestSupported = isCompatible(tool.id, latestVersion, { ghidraDir: detected.ghidraDir }) !== false;
+    const downloadUrl = (ok && latestSupported && r.value.url) || tool.downloadUrl;
     const checkedOnline = !!ok && (tool.id === "adb" ? true : !!latestVersion);
     let status;
     let updateAvailable = false;
     if (!tool.found) {
       status = "missing";
+    } else if (tool.compatible === false) {
+      status = "incompatible";
     } else if (latestVersion && tool.installedVersion) {
-      updateAvailable = compareVersions(latestVersion, tool.installedVersion) > 0;
+      updateAvailable = latestSupported && compareVersions(latestVersion, tool.installedVersion) > 0;
       status = updateAvailable ? "outdated" : "up-to-date";
     } else {
       status = "installed";
     }
-    return { ...tool, latestVersion, updateAvailable, status, downloadUrl, checkedOnline };
+    return { ...tool, latestVersion, latestSupported, updateAvailable, status, downloadUrl, checkedOnline };
   });
   return { ok: true, tools };
 }

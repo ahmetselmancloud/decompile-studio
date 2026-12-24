@@ -333,6 +333,14 @@ function renderTargetWarnings(warnings) {
     detail.textContent = w?.detail || "";
     card.appendChild(title);
     if (w?.detail) card.appendChild(detail);
+    if (w?.downloadUrl) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-outline btn-xs";
+      button.textContent = "İndir";
+      button.addEventListener("click", () => api.openExternalUrl(w.downloadUrl));
+      card.appendChild(button);
+    }
     frag.appendChild(card);
   }
   container.appendChild(frag);
@@ -1243,6 +1251,7 @@ const TOOL_STATUS_LABELS = {
   trace_references: "Referanslar izleniyor",
   read_manifest: "Manifest okunuyor",
   search_files: "Dosyalarda arama yapılıyor",
+  search_code: "Kod içinde aranıyor",
   read_source_file: "Kaynak dosya okunuyor",
   trace_feature: "Özellik akışı izleniyor",
   inspect_module_facts: "Modül yapısı inceleniyor",
@@ -3390,7 +3399,10 @@ refreshInvestigationPlan();
       let badgeCls = "missing";
       let badgeTxt = "Bulunamadı";
       if (t.found) {
-        if (t.updateAvailable && t.latestVersion) {
+        if (t.compatible === false) {
+          badgeCls = "missing";
+          badgeTxt = `Uyumsuz: v${t.requiredVersion} gerekli`;
+        } else if (t.updateAvailable && t.latestVersion) {
           badgeCls = "warn";
           badgeTxt = `Yeni: v${t.latestVersion}`;
         } else if (onlineChecked && t.checkedOnline && t.latestVersion) {
@@ -3404,12 +3416,16 @@ refreshInvestigationPlan();
       const verMeta = t.found
         ? `Yüklü: ${t.installedVersion ? `v${t.installedVersion}` : "tespit edildi"}${t.latestVersion ? ` · Son sürüm: v${t.latestVersion}` : ""}`
         : `Sistemde bulunamadı${t.latestVersion ? ` · Son sürüm: v${t.latestVersion}` : ""}`;
-      const showDownload = !t.found || t.updateAvailable;
+      const newerUnsupported = t.latestSupported === false && t.latestVersion !== t.installedVersion
+        ? `v${t.latestVersion} çıktı, bu uygulama henüz desteklemiyor.`
+        : "";
+      const showDownload = !t.found || t.updateAvailable || t.compatible === false;
       const dlUrl = t.downloadUrl || t.releaseUrl || "";
       return `<div class="tool-card">
         <div class="tool-card-info">
           <div class="tool-card-name">${esc(t.name)}</div>
           <div class="tool-card-meta">${esc(verMeta)}</div>
+          ${newerUnsupported ? `<div class="tool-card-meta">${esc(newerUnsupported)}</div>` : ""}
         </div>
         <div class="tool-card-right">
           <span class="tool-badge ${badgeCls}">${esc(badgeTxt)}</span>

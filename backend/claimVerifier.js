@@ -27,6 +27,7 @@ const INTERNAL_TOOL_NAMES = new Set([
   "get_xrefs",
   "read_source_file",
   "search_files",
+  "search_code",
   "search_classes",
   "inspect_class",
   "decompile_method",

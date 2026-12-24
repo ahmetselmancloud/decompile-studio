@@ -181,7 +181,9 @@ export class ReaClientManager {
         parsed?.message ||
         joinedText ||
         "REA aracı hata döndürdü.";
-      const err = new Error(msg);
+      // REA genel bir cümle döner; asıl neden (ör. yanlış JADX sürümü) details.reason içindedir.
+      const reason = parsed?.error?.details?.reason;
+      const err = new Error(typeof reason === "string" && !msg.includes(reason) ? `${msg} ${reason}` : msg);
       err.reaData = parsed;
       throw err;
     }

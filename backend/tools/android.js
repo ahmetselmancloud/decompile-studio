@@ -9,6 +9,18 @@ import { unwrapReaData } from "../targetResolver.js";
 import { unsupportedTool } from "./unsupported.js";
 import { extractZipEntryToFile, readZipEntryBuffer } from "../zipLite.js";
 
+/** apktool çözümü: manifest metni ve strings.xml girdileri; hedef başına bir kez yapılır. */
+async function decodedResources(o, settings, target) {
+  if (!target.decodedResources) {
+    const res = await o.rea.callTool(settings, "decode_android_resources", { path: target.path, include_strings: true }, 120_000);
+    const d = unwrapReaData(res) || {};
+    // Dizinin de `entries` adlı bir yöntemi vardır; yalnızca gerçek diziler kabul edilir.
+    const strings = [d.strings, d.strings?.entries, d.default_strings?.entries, d.string_resources].find(Array.isArray) || [];
+    target.decodedResources = { manifest: typeof d.manifest === "string" ? d.manifest : "", strings, coverage: d.coverage || null };
+  }
+  return target.decodedResources;
+}
+
 export function definitions(activeTarget) {
   const tools = [];
 
@@ -401,18 +413,25 @@ export const handlers = {
   },
 
   async read_manifest({ o, settings, target, args, emit, recordArtifact }) {
-    if (!target.parentEvidenceId) throw new Error("Manifest referansı mevcut değil.");
-    const res = await o.rea.callTool(settings, "inspect_analysis_view", {
-      source: { kind: "retained-evidence", evidence_id: target.parentEvidenceId },
-      view: {
-        kind: "android",
-        facet: "manifest",
-        offset: Number(args.offset || 0),
-        limit: Math.min(Number(args.limit || 12000), 16000),
-      },
-    });
-    const data = unwrapReaData(res) || {};
-    const manifestText = data.item?.text || data.text || "";
+    const offset = Math.max(0, Number(args.offset) || 0);
+    const limit = Math.min(Math.max(1, Number(args.limit) || 12_000), 12_000);
+    let data = {};
+    let manifestText = "";
+    let totalChars = null;
+    if (target.parentEvidenceId) {
+      const res = await o.rea.callTool(settings, "inspect_analysis_view", {
+        source: { kind: "retained-evidence", evidence_id: target.parentEvidenceId },
+        view: { kind: "android", facet: "manifest", offset, limit },
+      });
+      data = unwrapReaData(res) || {};
+      manifestText = data.item?.text || data.text || "";
+    } else {
+      // JADX çalışmadıysa manifesti apktool çözer.
+      const { manifest } = await decodedResources(o, settings, target);
+      if (!manifest) throw new Error("Manifest çözülemedi.");
+      manifestText = manifest.slice(offset, offset + limit);
+      totalChars = manifest.length;
+    }
     if (manifestText) {
       const artifact = recordArtifact({
         title: "AndroidManifest.xml",
@@ -424,7 +443,8 @@ export const handlers = {
     }
     return {
       status: data.item?.source_status || null,
-      offset: Number(args.offset || 0),
+      offset,
+      ...(totalChars == null ? {} : { total_chars: totalChars, next_offset: offset + limit < totalChars ? offset + limit : null }),
       text: truncateText(manifestText, 12_000),
       coverage: data.coverage || null,
     };
@@ -478,25 +498,14 @@ export const handlers = {
   },
 
   async search_apk_strings({ o, settings, target, args }) {
-    if (!o.apkStringsCache) {
-      const res = await o.rea.callTool(
-        settings,
-        "decode_android_resources",
-        { path: target.path, include_strings: true },
-        120_000,
-      );
-      const d = unwrapReaData(res) || {};
-      const rawStrings =
-        d.strings?.entries || d.default_strings?.entries || d.string_resources || d.strings || [];
-      o.apkStringsCache = Array.isArray(rawStrings) ? rawStrings : [];
-    }
+    const { strings, coverage } = await decodedResources(o, settings, target);
     const q = String(args.query || "").toLowerCase();
-    const matches = o.apkStringsCache
-      .filter((s) => JSON.stringify(s).toLowerCase().includes(q))
-      .slice(0, 60);
+    const matches = strings.filter((s) => JSON.stringify(s).toLowerCase().includes(q));
     return {
-      total_cached: o.apkStringsCache.length,
-      matches,
+      total_cached: strings.length,
+      match_count: matches.length,
+      matches: matches.slice(0, 60),
+      coverage,
     };
   },
 
@@ -508,7 +517,7 @@ export const handlers = {
       const name = typeof t === "string" ? t : t.full_name || t.name || "";
       return name.toLowerCase().includes(q);
     });
-    return { total_loaded: list.length, matches: matches.slice(0, 60) };
+    return { total_loaded: list.length, match_count: matches.length, matches: matches.slice(0, 60) };
   },
 
   async inspect_mono_types({ o, settings, target, args, emit, recordArtifact }) {
@@ -537,7 +546,7 @@ export const handlers = {
     const list = await o._pagedManagedStrings(settings, target.monoTarget);
     const q = String(args.query || "").toLowerCase();
     const matches = list.filter((s) => JSON.stringify(s).toLowerCase().includes(q));
-    return { matches: matches.slice(0, 60) };
+    return { match_count: matches.length, matches: matches.slice(0, 60) };
   },
 
   async search_flutter_packages({ o, settings, target, args }) {
@@ -550,7 +559,7 @@ export const handlers = {
     );
     const q = String(args.query || "").toLowerCase();
     const matches = rows.filter((r) => JSON.stringify(r).toLowerCase().includes(q));
-    return { total_loaded: rows.length, matches: matches.slice(0, 60) };
+    return { total_loaded: rows.length, match_count: matches.length, matches: matches.slice(0, 60) };
   },
 
   async search_flutter_tokens({ o, settings, target, args }) {
@@ -563,7 +572,7 @@ export const handlers = {
     );
     const q = String(args.query || "").toLowerCase();
     const matches = rows.filter((r) => JSON.stringify(r).toLowerCase().includes(q));
-    return { total_loaded: rows.length, matches: matches.slice(0, 60) };
+    return { total_loaded: rows.length, match_count: matches.length, matches: matches.slice(0, 60) };
   },
 
   async search_rn_bundle({ target, args, emit, recordArtifact }) {
