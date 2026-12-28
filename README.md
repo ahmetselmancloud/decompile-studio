@@ -11,7 +11,7 @@ An AI reverse engineering and decompiler workbench for EXE and DLL files.
 <p>
   <a href="https://github.com/ahmetselmancloud/decompile-studio/releases/latest"><img src="https://img.shields.io/github/v/release/ahmetselmancloud/decompile-studio?style=flat-square&color=27272c&label=release" alt="Latest release" /></a>
   <img src="https://img.shields.io/badge/Windows-x64-27272c?style=flat-square" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/tests-226%20passing-27272c?style=flat-square" alt="226 passing tests" />
+  <img src="https://img.shields.io/badge/tests-306%20passing-27272c?style=flat-square" alt="306 passing tests" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-27272c?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -52,8 +52,11 @@ The check has a limit: it shows that a number or name really appears in the code
 | **Fast on big files** | The Rust core indexes about 4.7 million references in a 365 MB `msedge.dll` while the window stays responsive. |
 | **Checked against objdump** | Calls, import calls, tail calls and leaf functions match `objdump` exactly on the first 512 KB of code in 8 test binaries. |
 | **Goes deeper when needed** | Optional Rizin and Ghidra analysis. Ghidra stays open, so repeat decompiles are quick. |
-| **Optional reviewer** | A second pass compares the finished answer with the code. Objections that cannot point to a real code line are dropped. |
+| **Address-centred workbench** | Jump from evidence to code, inspect callers/callees (`X`), switch synchronized pseudocode/disassembly (`Tab`), rename and annotate (`N`/`;`), and explore a local 1–2 hop graph (max 60 nodes). |
+| **Claim ledger & reviewer** | A second pass compares the finished answer with the code using typed claims and a blind verifier. Objections that cannot point to a real code line are dropped. |
+| **Local-only privacy lock** | Keep a project strictly on local models (`local_only`), route routine steps locally when possible, and audit every cloud request. |
 | **You approve risky steps** | After the model has read data from a target, any tool that is not read-only needs your approval. |
+| **Compatible tool auto-detect** | Settings detects and offers the exact JADX, Ghidra and Java versions accepted by the installed `rea-agents` package. |
 | **Large projects** | Split a program into modules, give each one its own chat, or let Autopilot work through them. |
 | **Clean Room mode** | Blocks source and decompile tools. The model works only from what you observe on screen. |
 | **Rebuild Studio** | Turns verified evidence into a `SPEC.md`, then starts a new project with your coding CLI. |
@@ -78,7 +81,7 @@ npm run build:core   # needs Rust; builds native/rea-core
 npm start
 ```
 
-Run the test suite (226 automated tests) and build a package:
+Run the test suite (306 automated tests) and build a package:
 
 ```bash
 npm test
@@ -119,11 +122,12 @@ These are guidelines from a few small tests, not a benchmark. Local models keep 
 
 | Target | Details |
 |---|---|
-| Windows executables | `.exe` / `.dll` (C/C++/Go/Rust) |
-| Electron apps | `app.asar` / JavaScript |
-| Unity .NET | `Assembly-CSharp.dll` |
+| Windows executables | `.exe` / `.dll` (C/C++/Go/Rust, PE32/PE32+) |
+| Linux / Android native | ELF `.so` (`.eh_frame`, `.dynsym`, Itanium demangling, JNI `RegisterNatives` links) |
+| .NET assemblies | Managed PE metadata (`MethodDef`, IL calls/strings, P/Invoke links, optional `ilspycmd`) |
+| Electron apps | `app.asar` / JavaScript (`search_code`, bundle segmentation, source maps) |
 | Running Windows processes | Attach to live processes |
-| Android via ADB | Package browser, foreground capture, APK pull, IL2CPP, React Native Hermes, DEX/JADX |
+| Android via ADB | Package browser, foreground capture, APK pull, manifest/string fallback via `apktool`, IL2CPP, React Native Hermes, DEX/JADX |
 
 <details>
 <summary><b>Keyboard shortcuts</b></summary>
@@ -134,6 +138,12 @@ These are guidelines from a few small tests, not a benchmark. Local models keep 
 | `Ctrl+2` | Investigation Plan |
 | `Ctrl+3` | Code & Evidence Center |
 | `Ctrl+4` | Rebuild Studio |
+| `Ctrl+P` | Command Palette (search functions, symbols, addresses) |
+| `X` | Open XREF Drawer (callers / callees / references) |
+| `Tab` | Switch synchronized Pseudocode / Disassembly view |
+| `N` / `F2` | Rename current function (stored in `project.db`) |
+| `;` | Add or edit note on current address |
+| `Alt+Left` / `Alt+Right` | Navigate Back / Forward in address history |
 | `Ctrl+B` | Toggle Left Target Sidebar |
 | `Ctrl+,` | Settings |
 | `Esc` | Close active modal / popover |
@@ -149,7 +159,7 @@ These are guidelines from a few small tests, not a benchmark. Local models keep 
 
 ## Built with
 
-Electron 45, Node.js 22.13+, a Rust analysis core (`native/rea-core`), SQLite, and the [`rea-agents`](https://github.com/morluto/rea) MCP server. Check the quality yourself with `npm test` (226 tests) and `npm run eval` (60 questions with known answers, needs `objdump`).
+Electron 45, Node.js 22.13+, a Rust analysis core (`native/rea-core`), SQLite, and the [`rea-agents`](https://github.com/morluto/rea) MCP server. Check the quality yourself with `npm test` (306 tests) and `npm run eval` (60 questions with known answers, needs `objdump`).
 
 The app is available in English and Turkish.
 
