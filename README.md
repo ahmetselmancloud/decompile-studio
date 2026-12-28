@@ -6,7 +6,7 @@
 
 **Ask an AI what a Windows program does, and see the code behind every answer.**
 
-An AI reverse engineering and decompiler workbench for EXE, DLL, .NET, Android and Electron apps.
+A free, open-source AI reverse engineering workbench for EXE, DLL, .NET, Android and Electron apps.<br />Use a local model to keep your code on your PC, or connect a cloud one.
 
 <p>
   <a href="https://github.com/ahmetselmancloud/decompile-studio/releases/latest"><img src="https://img.shields.io/github/v/release/ahmetselmancloud/decompile-studio?style=flat-square&color=27272c&label=release" alt="Latest release" /></a>
@@ -17,7 +17,7 @@ An AI reverse engineering and decompiler workbench for EXE, DLL, .NET, Android a
 
 ### [**Download for Windows**](https://github.com/ahmetselmancloud/decompile-studio/releases/latest)
 
-[How it works](#how-it-works) · [Workbench](#workbench) · [Features](#features) · [Quick start](#quick-start) · [Models](#models) · [Privacy](#security-and-privacy)
+[How it works](#how-it-works) · [New in 2.0](#new-in-20) · [Numbers](#measured-not-promised) · [Workbench](#workbench) · [Features](#features) · [Quick start](#quick-start) · [Models](#models) · [Privacy](#security-and-privacy)
 
 </div>
 
@@ -27,7 +27,7 @@ An AI reverse engineering and decompiler workbench for EXE, DLL, .NET, Android a
   <img src="docs/assets/demo.gif" alt="Decompile Studio shows the pseudocode of a function in a small DLL, the model explains how the hidden note is decrypted, and the XOR step is highlighted in pseudocode and assembly" width="100%" />
 </p>
 
-<p align="center"><sub>Real recording of v1.7.0 with a 31B model. The two-minute wait is sped up. The answer matches the <a href="examples/secret-note/secret_note.c">source code</a> of the example.</sub></p>
+<p align="center"><sub>Real recording with a 31B model, made in v1.7.0. The two-minute wait is sped up. The answer matches the <a href="examples/secret-note/secret_note.c">source code</a> of the example.</sub></p>
 
 > Decompile Studio was called REA Studio until v1.6.2. It is an independent project. It uses the open-source [`rea-agents`](https://github.com/morluto/rea) package but is not affiliated with or endorsed by the REA team. Download it only from [this repository](https://github.com/ahmetselmancloud/decompile-studio/releases).
 
@@ -45,6 +45,35 @@ The check has a limit: it shows that a number or name really appears in the code
   <img src="docs/assets/screenshot-answer.png" alt="A finished answer with its evidence check, next to the matching pseudocode and assembly lines" width="100%" />
 </p>
 
+## New in 2.0
+
+**See what really changed between two versions of a program.** Pick the old file, and Decompile Studio matches the functions of both versions, even when they moved or have no names. Open any of them to read the change line by line. No source code or debug symbols needed.
+
+<p align="center">
+  <img src="docs/assets/screenshot-diff.png" alt="Line-by-line assembly diff of compressBound between zlib 1.3.1 and 1.3.2: the new version calculates in 64-bit registers and caps the result at 0xFFFFFFFF" width="100%" />
+</p>
+
+<p align="center"><sub>zlib 1.3.1 → 1.3.2, compared in v2.0.0. The new <code>compressBound</code> calculates in 64 bits and caps the result at <code>0xFFFFFFFF</code>, so a very large size can no longer wrap around to a small one.</sub></p>
+
+- **Your notes move with you.** Carry the names and notes you confirmed over to the new version.
+- **Follow a call into the next DLL.** Links now cross file borders: DLL to DLL, Java to native code, .NET to native code, and Electron add-ons.
+- **Write a spec, then rebuild.** Clean Room turns verified observations into `SPEC.md` and hands only that to your coding CLI, without the decompiled code.
+- **Lighter on big files.** The index of a 365 MB DLL is 14% smaller than before (816 → 700 MB).
+
+Everything else is in the [release notes](https://github.com/ahmetselmancloud/decompile-studio/releases/tag/v2.0.0).
+
+## Measured, not promised
+
+| | |
+|---|---|
+| **60 / 60** | questions about a Windows system DLL answered correctly by the code index, checked against `objdump` |
+| **828,000 functions** | and 4.7 million references indexed from one 365 MB file, `msedge.dll`. The function list is ready in about 5 seconds, the full scan in under 50 |
+| **99.2%** | of the imports between the 135 programs and DLLs of Git for Windows traced from the function that calls to the function it reaches (14,671 of 14,789) |
+| **0.5 seconds** | to index the old zlib and compare 306 functions with the new one |
+| **391 tests** | run before the release: 359 in JavaScript, 32 in Rust |
+
+<sub>Measured on one Windows 11 PC; your times will differ. The 60 questions test the index, not the AI model. You can repeat that test with <code>npm run eval</code>.</sub>
+
 ## Workbench
 
 In EXE and DLL files, every view follows the same address. Click a line of pseudocode and the matching assembly lights up; double-click a name to go there, then step back with `Alt+Left`.
@@ -55,6 +84,7 @@ In EXE and DLL files, every view follows the same address. Click a line of pseud
 
 - **Find anything:** `Ctrl+P` searches functions, strings, addresses and your notes together.
 - **Follow references:** `X` lists the callers, callees, imports and strings of the current function.
+- **Compare versions:** open the diff tab and pick the old file.
 - **Keep your work:** names (`N`) and notes (`;`) stay when the file is indexed again. A name suggested by the AI is used only after you accept it.
 
 Pseudocode needs [Ghidra](https://github.com/NationalSecurityAgency/ghidra); without it the workbench shows assembly. The assembly view covers x86/x64 EXE and DLL files; `.so` files have pseudocode, references and the graph.
@@ -63,8 +93,8 @@ Pseudocode needs [Ghidra](https://github.com/NationalSecurityAgency/ghidra); wit
 
 | | |
 |---|---|
-| **Fast on big files** | The Rust core indexes 4.7 million references in a 365 MB `msedge.dll` into a 700 MB SQLite WAL index while the window stays responsive. |
-| **Binary Diff (`v1 ↔ v2`)** | Compare two versions of a binary by normalized body hash, symbol name and structure, inspect assembly diffs side by side, and relocate your names and notes. |
+| **Fast on big files** | A Rust core does the heavy scanning in the background, so you can start reading while a large file is still being indexed. |
+| **Version diff** | Functions are matched by normalized body hash, symbol name and structure. Uncertain matches are marked as ambiguous instead of being guessed. |
 | **Cross-module links** | Follow calls across multi-DLL suites (including IAT `jmp` thunks), JNI `RegisterNatives`, .NET P/Invoke, Electron `.node` addons and Unity IL2CPP. |
 | **Checked against objdump** | Calls, import calls, IAT thunks, tail calls and leaf functions match `objdump` on test binaries. |
 | **Goes deeper when needed** | Optional Rizin and Ghidra analysis. Ghidra stays open, so repeat decompiles are quick. |
