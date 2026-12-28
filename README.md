@@ -26,10 +26,10 @@ A free, open-source AI reverse engineering workbench for EXE, DLL, .NET, Android
 <br />
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="Decompile Studio shows the pseudocode of a function in a small DLL, the model explains how the hidden note is decrypted, and the XOR step is highlighted in pseudocode and assembly" width="100%" />
+  <img src="docs/assets/demo.gif" alt="Decompile Studio shows the pseudocode of a function in a small DLL, the model explains how the hidden note is decrypted, and a click on the XOR address in the answer highlights that line in the code" width="100%" />
 </p>
 
-<p align="center"><sub>Real recording with a 31B model, made in v1.7.0. The two-minute wait is sped up. The answer matches the <a href="examples/secret-note/secret_note.c">source code</a> of the example.</sub></p>
+<p align="center"><sub>Real recording of v2.0.1 with a 31B model. The 47-second wait is sped up. The answer matches the <a href="examples/secret-note/secret_note.c">source code</a> of the example.</sub></p>
 
 > Decompile Studio was called REA Studio until v1.6.2. It is an independent project. It uses the open-source [`rea-agents`](https://github.com/morluto/rea) package but is not affiliated with or endorsed by the REA team. Download it only from [this repository](https://github.com/ahmetselmancloud/decompile-studio/releases).
 
@@ -44,7 +44,7 @@ It explains the code; it does not give you back the original source files.
 The check has a limit: it shows that a number or name really appears in the code, not that the explanation is right. For that, turn on the optional reviewer: a second pass by a larger model that looks for statements the code contradicts and shows the line.
 
 <p align="center">
-  <img src="docs/assets/screenshot-answer.png" alt="A finished answer with its evidence check, next to the matching pseudocode and assembly lines" width="100%" />
+  <img src="docs/assets/screenshot-answer.png" alt="A finished answer that gives an address for each step, next to the matching line of pseudocode" width="100%" />
 </p>
 
 ## New in 2.0
@@ -81,7 +81,7 @@ Everything else is in the [release notes](https://github.com/ahmetselmancloud/de
 In EXE and DLL files, every view follows the same address. Click a line of pseudocode and the matching assembly lights up; double-click a name to go there, then step back with `Alt+Left`.
 
 <p align="center">
-  <img src="docs/assets/screenshot-workbench.png" alt="The function compress2 from zlib in the workbench: a call graph on top, pseudocode below it, and the matching assembly lines highlighted" width="100%" />
+  <img src="docs/assets/screenshot-workbench.png" alt="The function compress2_z from zlib 1.3.2 in the workbench: a call graph on top, pseudocode below it, and the matching assembly lines highlighted" width="100%" />
 </p>
 
 - **Find anything:** `Ctrl+P` searches functions, strings, addresses and your notes together.
