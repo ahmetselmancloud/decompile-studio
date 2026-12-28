@@ -11,7 +11,7 @@ import { isCorruptError, isIntact, removeDb, wasClosedUncleanly } from "./sqlite
 
 export const DEFAULT_INDEX_DIR = path.join(WORKSPACE_DIR, "index");
 // native/rea-core/src/index.rs aynı sürümü bekler; ikisi birlikte değişir.
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 6;
 /** Modülün `functions.rva` sütunundaki adresin anlamı. */
 export const ADDR_KINDS = Object.freeze(["rva", "il_token", "dex_method", "hbc_fn", "js_offset", "snapshot"]);
 
@@ -397,6 +397,16 @@ export class BinaryIndexStore {
           UPDATE modules SET stage_l2 = 0;
           CREATE INDEX idx_xedge_src ON xedges (src_module, src_addr);
           CREATE INDEX idx_xedge_dst ON xedges (dst_module, dst_addr);
+          PRAGMA user_version = 4;
+        `);
+      });
+    }
+    if (version < 6) {
+      // L1 korunur; scan_runs temizlenerek L2'nin eski işaret noktasından devam edip satır atlaması önlenir.
+      this.#tx(() => {
+        this.#db.exec(`
+          DELETE FROM scan_runs;
+          UPDATE modules SET stage_l2 = 0;
           PRAGMA user_version = ${SCHEMA_VERSION};
         `);
       });

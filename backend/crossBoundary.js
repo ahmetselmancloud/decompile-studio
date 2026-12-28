@@ -109,12 +109,13 @@ export function linkAsarNativeXEdges(indexStore, jsModuleId, nativeModules = [],
     if (!mod) continue;
     const exp = mod.exports?.find((item) => item.name === ref.symbol);
     const dstAddr = toAddr(exp?.rva);
+    const srcAddr = toAddr(ref.srcAddr);
     edges.push({
-      srcAddr: toAddr(ref.srcAddr),
+      srcAddr,
       dstModule: mod.moduleId,
       dstAddr,
-      kind: "napi_addon",
-      confidence: dstAddr ? 0.9 : 0.65,
+      kind: ref.kind || (srcAddr > 0 ? "napi_addon" : "module_ref"),
+      confidence: dstAddr ? 0.9 : (srcAddr > 0 ? 0.65 : 0.5),
       evidence: { symbol: ref.symbol ?? null, addonName: ref.addonName, file: ref.file ?? null },
     });
   }
@@ -125,14 +126,19 @@ export function linkAsarNativeXEdges(indexStore, jsModuleId, nativeModules = [],
 }
 
 export function linkIl2CppXEdges(indexStore, managedModuleId, nativeModuleId, methods = []) {
-  const edges = methods.filter((method) => toAddr(method.rva)).map((method) => ({
-    srcAddr: toAddr(method.methodToken),
-    dstModule: nativeModuleId,
-    dstAddr: toAddr(method.rva),
-    kind: "il2cpp_method",
-    confidence: 0.95,
-    evidence: { symbol: [method.className, method.name].filter(Boolean).join(".") },
-  }));
+  const edges = methods.filter((method) => toAddr(method.rva)).map((method) => {
+    const token = toAddr(method.methodToken);
+    const hasToken = token > 0;
+    const symbol = [method.className, method.name].filter(Boolean).join(".");
+    return {
+      srcAddr: hasToken ? token : 0,
+      dstModule: nativeModuleId,
+      dstAddr: toAddr(method.rva),
+      kind: "il2cpp_method",
+      confidence: hasToken ? 0.95 : 0.65,
+      evidence: hasToken ? { symbol } : { symbol, synthetic: true },
+    };
+  });
 
   const unique = dedupeEdges(edges);
   indexStore.replaceXEdgesBatch(managedModuleId, unique);

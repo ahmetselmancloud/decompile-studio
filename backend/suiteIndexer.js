@@ -316,6 +316,7 @@ export async function indexNativeSuite({
     ok: true,
     dirPath,
     links,
+    resolvedLinks: allLinks,
     xedges,
     ipcHints: data.flatMap(findIpcHints),
     limitations,

@@ -379,4 +379,38 @@ mod tests {
         let got: Vec<_> = tag(&input).iter().map(|t| (t.rva, t.layer)).collect();
         assert_eq!(got, [(1, "path"), (2, "graph"), (3, "graph")]);
     }
+
+    #[test]
+    fn precision_and_recall_on_mixed_app_and_libraries() {
+        // 6 gerçek kütüphane fonksiyonu (zlib: 1,2,3; boringssl: 4,5; curl: 6) + 4 uygulama fonksiyonu (10..13)
+        let functions = [
+            func(1, 64), func(2, 48), func(3, 40),
+            func(4, 64), func(5, 48), func(6, 64),
+            func(10, 64), func(11, 48), func(12, 40), func(13, 40),
+        ];
+        let hashes: Vec<(u32, String)> = [(6, "curl_hash")].map(|(r, h)| (r, h.into())).into();
+        let known = HashMap::from([("curl_hash".to_string(), vec![("curl".to_string(), "curl_easy_init".to_string())])]);
+        let input = Input {
+            functions: &functions,
+            strings: &[
+                (100, "third_party/zlib/inflate.c"),
+                (101, "third_party/boringssl/src/crypto/evp.c"),
+                (102, "D:/app/src/license.cpp"),
+            ],
+            string_refs: &[(1, 100), (4, 101), (10, 102)],
+            calls: &[(1, 2), (2, 3), (4, 5), (10, 11), (11, 12), (10, 13), (1, 13)],
+            hashes: &hashes,
+            known: &known,
+        };
+        let truth: HashMap<u32, &str> = HashMap::from([
+            (1, "zlib"), (2, "zlib"), (3, "zlib"), (4, "boringssl"), (5, "boringssl"), (6, "curl"),
+        ]);
+        let tags = tag(&input);
+        let predicted: Vec<_> = tags.iter().filter(|t| !t.lib.is_empty()).collect();
+        let tp = predicted.iter().filter(|t| truth.get(&t.rva) == Some(&t.lib.as_str())).count();
+        let precision = tp as f64 / predicted.len().max(1) as f64;
+        let recall = tp as f64 / truth.len() as f64;
+        assert!(precision >= 0.99, "precision={precision} tp={tp} predicted={}", predicted.len());
+        assert!(recall >= 0.99, "recall={recall} tp={tp} truth={}", truth.len());
+    }
 }

@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 6;
 /// Small transactions: the app writes to the same database and must never wait long for the lock.
 const TX_ROWS: usize = 10_000;
 const FTS_FULL_LIMIT: usize = 50_000;

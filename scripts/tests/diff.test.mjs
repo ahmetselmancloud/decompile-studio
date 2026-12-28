@@ -420,3 +420,69 @@ test("libraryFactor: demotes confident library matches without dropping them", (
   assert.ok(Math.abs(libraryFactor({ lib: "openssl", confidence: 1.0 }) - 0.2) < 1e-6);
   assert.ok(Math.abs(libraryFactor({ lib: "curl", confidence: 0.6 }) - 0.52) < 1e-6);
 });
+
+test("Faz B1: relocateDiffAnnotations via newStore ignores UI item cap, empty-hash symbol is uncomparable, zero-string structural matches via callees", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ds-fazb1-"));
+  try {
+    const oldDb = path.join(dir, "old.db");
+    const newDb = path.join(dir, "new.db");
+    const s1 = seed(oldDb, {
+      label: "b1-old",
+      functions: [
+        { rva: 0x1000, endRva: 0x1040, size: 64, name: "anchor_callee", nameSource: "export" },
+        { rva: 0x2000, endRva: 0x2060, size: 96, name: "sub_2000", nameSource: "auto" },
+        { rva: 0x3000, endRva: 0x3010, size: 16, name: "EmptyStub", nameSource: "export" },
+        { rva: 0x4000, endRva: 0x4020, size: 32, name: "sub_moved", nameSource: "auto" },
+      ],
+      hashes: [
+        [0x1000, "hash-anchor"],
+        [0x2000, "hash-nostr-v1"],
+        [0x4000, "hash-moved-beyond-cap"],
+      ],
+      strings: [],
+      edges: [{ srcRva: 0x2000, dstRva: 0x1000, kind: "call_direct", confidence: 1, siteRva: 0x2010 }],
+    });
+    const s2 = seed(newDb, {
+      label: "b1-new",
+      functions: [
+        { rva: 0x1000, endRva: 0x1040, size: 64, name: "anchor_callee", nameSource: "export" },
+        { rva: 0x2200, endRva: 0x2260, size: 96, name: "sub_2200", nameSource: "auto" },
+        { rva: 0x3000, endRva: 0x3010, size: 16, name: "EmptyStub", nameSource: "export" },
+        { rva: 0x4800, endRva: 0x4820, size: 32, name: "sub_moved_new", nameSource: "auto" },
+      ],
+      hashes: [
+        [0x1000, "hash-anchor"],
+        [0x2200, "hash-nostr-v2"],
+        [0x4800, "hash-moved-beyond-cap"],
+      ],
+      strings: [],
+      edges: [{ srcRva: 0x2200, dstRva: 0x1000, kind: "call_direct", confidence: 1, siteRva: 0x2210 }],
+    });
+    s1.store.close();
+    const newStore = s2.store;
+    // limit: 1 ile UI listesi 1 satırla kesilmiş olsa bile not taşıma newStore.rvasByBodyHash ile çalışmalı
+    const report = await compareBinaryIndexes({ oldDb, newDb, oldModuleId: s1.id, newModuleId: s2.id, limit: 100 });
+    assert.equal(findItem(report, "old", 0x3000)?.status, "uncomparable");
+    assert.equal(report.summary.uncomparable, 1);
+    if (report.engine === "rea-core") {
+      const noStr = findItem(report, "old", 0x2000);
+      assert.equal(noStr?.method, "structural");
+      assert.equal(noStr?.newRva, 0x2200);
+    }
+
+    const adb = new DatabaseSync(":memory:");
+    const annotations = new AnnotationStore(adb);
+    annotations.set({ fingerprint: "fp-b1-old", rva: 0x4000, bodyHash: "hash-moved-beyond-cap", kind: "note", value: "beyond 2000 cap", author: "user" });
+    const truncatedReport = { ...report, items: [] }; // 2000 sınırı dışında kalmış gibi
+    const rel = await relocateDiffAnnotations({
+      annotations, oldFingerprint: "fp-b1-old", newFingerprint: "fp-b1-new",
+      diffReport: truncatedReport, newStore, newModuleId: s2.id,
+    });
+    assert.equal(rel.moved, 1);
+    assert.ok(annotations.list("fp-b1-new").some((r) => r.rva === 0x4800 && r.value === "beyond 2000 cap"));
+    adb.close();
+    newStore.close();
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* ignore */ }
+  }
+});

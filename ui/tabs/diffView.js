@@ -7,7 +7,7 @@ import { state, subscribe } from "../store.js";
 
 const PAGE_SIZE = 100;
 const LIMIT = 2000;
-const STATUSES = ["changed", "added", "removed", "moved", "exact"];
+const STATUSES = ["changed", "added", "removed", "moved", "uncomparable", "exact"];
 const FILTERS = ["all", ...STATUSES];
 
 const view = {
@@ -43,6 +43,7 @@ function filterLabel(key) {
     case "added": return tr("Eklenen");
     case "removed": return tr("Silinen");
     case "moved": return tr("Taşınan");
+    case "uncomparable": return tr("Karşılaştırılamadı");
     case "exact": return tr("Aynı");
     default: return tr("Tümü");
   }
@@ -104,10 +105,11 @@ function rowHtml(item, index) {
   const delta = Number(item.callerDelta || 0);
   const active = view.selected === item;
   const hint = [item.method, item.confidence].filter((v) => v != null && v !== "").join(" · ");
+  const ambigBadge = item.ambiguous === true ? ` <span class="diff-ambig">${esc(tr("Belirsiz"))}</span>` : "";
   return `<button type="button" class="diff-row is-${status}${active ? " is-active" : ""}"
     data-index="${index}" title="${esc(hint)}">
     <span class="diff-tag">${esc(filterLabel(status))}</span>
-    <span class="diff-name" data-raw-text>${esc(name)}${renamed ? ` <small>← ${esc(item.oldName)}</small>` : ""}</span>
+    <span class="diff-name" data-raw-text>${esc(name)}${ambigBadge}${renamed ? ` <small>← ${esc(item.oldName)}</small>` : ""}</span>
     <span class="diff-rva" data-raw-text>${esc(rvaText(item.oldRva))} → ${esc(rvaText(item.newRva))}</span>
     <span class="diff-size" data-raw-text>${esc(item.oldSize ?? "—")} → ${esc(item.newSize ?? "—")} B</span>
     <span class="diff-callers">${delta ? esc(`${delta > 0 ? "+" : ""}${delta} ${tr("çağıran")}`) : ""}</span>
@@ -243,6 +245,7 @@ async function pickAndDiff() {
     const ambiguous = Number(res.summary?.ambiguousHashes || 0);
     if (ambiguous) parts.push(`${tr("Belirsiz özet")}: ${num(ambiguous)}`);
     if ((res.items?.length || 0) >= LIMIT) parts.push(`${tr("Liste sınırı")}: ${num(LIMIT)}`);
+    if (res.limitations?.length) parts.push(tr(res.limitations[0].message));
     setStatus(parts.join(" · "));
     renderCount();
     renderFilters();

@@ -20,7 +20,9 @@ import { listCliModels } from "../backend/cliBridge.js";
 import { revealInvisible, wrapUntrustedData } from "../backend/contextGuard.js";
 import { buildRebuildSpecPrompt, isEvidenceAllowedInCleanRoom, runRebuildWithCli, writeSpecFile } from "../backend/rebuildEngine.js";
 import { buildSpecIr, LEGAL_SEPARATION_NOTICE, writeSpecBundle } from "../backend/specIr.js";
+import { loadGoldenSuite } from "../backend/conformanceRunner.js";
 import { runCleanRoomRebuild } from "../backend/cleanRoomBuilder.js";
+import { buildSafeCrashReport, writeSafeCrashReport } from "../backend/crashReport.js";
 import { PlanStore, buildDefaultPlan, buildPlanPrompt, parsePlanJson } from "../backend/investigationPlan.js";
 import { ReaClientManager } from "../backend/reaClient.js";
 import { listRunningPcApps, TargetSession, unwrapReaData } from "../backend/targetResolver.js";
@@ -621,6 +623,7 @@ ipcMain.handle("app:set-titlebar-theme", async (_ev, themeName = "dark") => {
 
 ipcMain.handle("app:save-settings", async (_ev, partial) => {
   currentSettings = saveSettings(partial);
+  syncCrashReportHandlers(Boolean(currentSettings?.enableCrashReports));
   ensureWorkspaceDirs(currentSettings);
   binaryIndexStore.setCacheMaxBytes(currentSettings.decompileCacheMaxMb * 1024 ** 2);
   mainWindow?.webContents.setZoomFactor(uiScale());
@@ -962,7 +965,15 @@ ipcMain.handle("rebuild:generate-spec", async (_ev, { outputDir, userGoal = "", 
     observations: obsState?.rows || [],
     claims: evidenceState?.claims || [],
   });
-  const { irPath } = writeSpecBundle(outputDir, specIr);
+  let irPath;
+  try {
+    ({ irPath } = writeSpecBundle(outputDir, specIr));
+  } catch (err) {
+    const draftPath = path.join(outputDir, "SPEC.draft.md");
+    fs.mkdirSync(outputDir, { recursive: true });
+    fs.writeFileSync(draftPath, `${specText}\n`, "utf8");
+    throw new Error(`${err.message} (Ham taslak korundu: ${draftPath})`);
+  }
   const { specPath } = writeSpecFile(outputDir, specText);
   emitToUi("rebuild:log", `[SPEC] Yazıldı: ${specPath} + ${irPath} (${specIr.specs.length} SPEC maddesi)`);
   return { ok: true, specPath, irPath, specIr, specContent: specText, analysisMode, legalNotice: LEGAL_SEPARATION_NOTICE };
@@ -1008,9 +1019,13 @@ ipcMain.handle("rebuild:start", async (_ev, { outputDir, specPath, userGoal = ""
         const containsBuild = relOut === "" || (!relOut.startsWith("..") && !path.isAbsolute(relOut));
         if (!isRoot && !containsBuild) forbiddenRoots.push(targetDir);
       }
+      const goldenVectors = loadGoldenSuite(path.join(outputDir, ".cleanroom")).length
+        ? loadGoldenSuite(path.join(outputDir, ".cleanroom"))
+        : loadGoldenSuite(outputDir);
       const result = await runCleanRoomRebuild({
         buildDir: cleanBuildDir,
         specIr,
+        goldenVectors,
         forbiddenRoots,
         targetStack,
         userGoal,
@@ -1835,3 +1850,40 @@ ipcMain.handle("code:highlight", async (_ev, { code, language }) => {
       .replaceAll(">", "&gt;");
   }
 });
+
+// Opt-in sıfır-hedef-verili yerel çökme raporu (yalnızca enableCrashReports === true iken dinleyici eklenir;
+// kapalıyken Electron'un kendi hata penceresi ve standart çıkışı etkilenmez).
+function handleOptInCrash(stage, err) {
+  const error = err instanceof Error ? err : new Error(String(err));
+  console.error(`[crash:${stage}]`, error);
+  try {
+    const report = buildSafeCrashReport({
+      error,
+      appVersion: app.getVersion?.() || "2.0.0",
+      appRoot: path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
+      context: { stage, targetKind: targetSession?.activeTarget?.kind || "" },
+    });
+    writeSafeCrashReport(path.join(WORKSPACE_DIR, "crash-reports"), report, { optIn: true });
+  } catch {
+    // çökme raporlayıcı ikincil hata üretmez
+  }
+  if (stage === "uncaughtException" && app.isReady?.()) {
+    try { dialog.showErrorBox("Beklenmeyen Hata", error.message || String(error)); } catch { /* ignore */ }
+  }
+}
+const onCrashException = (err) => handleOptInCrash("uncaughtException", err);
+const onCrashRejection = (err) => handleOptInCrash("unhandledRejection", err);
+let crashHandlersAttached = false;
+function syncCrashReportHandlers(enabled) {
+  const want = enabled === true;
+  if (want === crashHandlersAttached) return;
+  if (want) {
+    process.on("uncaughtException", onCrashException);
+    process.on("unhandledRejection", onCrashRejection);
+  } else {
+    process.off("uncaughtException", onCrashException);
+    process.off("unhandledRejection", onCrashRejection);
+  }
+  crashHandlersAttached = want;
+}
+syncCrashReportHandlers(Boolean(currentSettings?.enableCrashReports));

@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { buildRebuildCliArgs } from "../../backend/rebuildEngine.js";
 import {
   SPEC_IR_SCHEMA_VERSION,
   LEGAL_SEPARATION_NOTICE,
@@ -102,7 +103,10 @@ test("Spec bundle writes deterministic spec-ir.json + SPEC.md with legal notice"
 
 test("normalizeOracleOutput yields stable hashes across nondeterministic values", () => {
   const norm = (time, uuid, address, requestId) =>
-    normalizeOracleOutput({ time, uuid, address, requestId, value: 7 }, { normalizeFields: ["requestId"] });
+    normalizeOracleOutput(
+      { time, uuid, address, requestId, value: 7 },
+      { normalizeFields: ["requestId"], enableRules: ["hex-pointer"] },
+    );
   const a = norm("2024-01-01T00:00:00Z", "11111111-1111-4111-8111-111111111111", "0x00007ff6a1b20000", "r1");
   const b = norm("2025-06-02T12:30:00Z", "22222222-2222-4222-9222-222222222222", "0x00007ff7c3d40000", "r2");
   assert.equal(stableHash(a), stableHash(b));
@@ -301,4 +305,71 @@ test("P0-1 & P0-2: real CLI path sanitizes process.env, reports unmeasured_cli a
     if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY;
     else process.env.ANTHROPIC_API_KEY = prevKey;
   }
+});
+
+test("Faz B3: hex-pointer is opt-in (wrong CRC fails), crashing candidate is impl_bug, and filtered code claim body is redacted from Spec IR", async () => {
+  // P1-8: hex-pointer varsayılan kapalı → yanlış CRC artık yakalanır
+  const crcVec = await recordGoldenVector({
+    specId: "SPEC-001", name: "crc32", input: "abc",
+    executor: async () => "crc=0xDEADBEEF",
+  });
+  const badSuite = await runConformanceSuite({
+    specIr: makeIr(),
+    goldenVectors: [crcVec],
+    candidateExecutor: async () => "crc=0x12345678",
+  });
+  assert.equal(badSuite.ok, false);
+  assert.equal(badSuite.results[0].status, "failed");
+  assert.equal(badSuite.results[0].mismatchKind, "impl_bug");
+
+  // Opt-in enableRules: ["hex-pointer"] ile açıkça izin verilirse normalize eder
+  const ptrVec = await recordGoldenVector({
+    specId: "SPEC-001", name: "ptr", input: "p",
+    normalize: { enableRules: ["hex-pointer"] },
+    executor: async () => "ptr=0x7FF612340000",
+  });
+  const ptrSuite = await runConformanceSuite({
+    specIr: { ...makeIr(), specs: [makeIr().specs[0]] },
+    goldenVectors: [ptrVec],
+    candidateExecutor: async () => "ptr=0x7FF699990000",
+  });
+  assert.equal(ptrSuite.ok, true);
+  assert.equal(ptrSuite.results[0].status, "passed");
+
+  // P1-9: Çöken aday (!ran) oracle_noise değil impl_bug
+  assert.equal(classifyMismatch({ status: "failed", ran: false, oracleVariance: false }), "impl_bug");
+
+  // P1-10 + P1-C: Hem yalnız kod kanıtlı hem de karışık (kod + web) kanıtlı iddianın gövdesi temizlenir
+  const secretBody = "for (i = 0; i < 16; i++) key[i] ^= table[(i * 7 + 3) & 0xff];";
+  const ir = buildSpecIr({
+    projectName: "RedactTest",
+    analysisMode: "clean-room",
+    evidenceList: [
+      { id: "ev-code", kind: "code", source_tool: "ghidra" },
+      { id: "ev-web", kind: "web", source_tool: "browser" },
+    ],
+    claims: [
+      { id: "c1", title: secretBody, observableBehavior: secretBody, evidenceIds: ["ev-code"], verified: true },
+      { id: "c2", title: `Mixed ${secretBody}`, observableBehavior: secretBody, evidenceIds: ["ev-code", "ev-web"], verified: true },
+    ],
+  });
+  const md = renderSpecMarkdown(ir);
+  assert.equal(md.includes("table["), false, "decompiled code body must be redacted even on mixed evidence");
+  assert.equal(ir.specs[0].openQuestion, true);
+  assert.equal(ir.specs[1].openQuestion, true);
+  assert.equal(validateSpecIr(ir).ok, true);
+
+  // P1-E: rebuildEngine CLI model ve Windows shell boş argüman koruması
+  assert.deepEqual(
+    buildRebuildCliArgs("opencode", "opencode/deepseek-v4.1-flash-free", false),
+    ["run", "--model", "opencode/deepseek-v4.1-flash-free"],
+  );
+  assert.deepEqual(buildRebuildCliArgs("gemini", "", true), ["-p", '""']);
+  assert.deepEqual(buildRebuildCliArgs("gemini", "gemini-2.5-pro", true), ["-p", '""', "--model", "gemini-2.5-pro"]);
+
+  // Faz A P2: buildSanitizedEnv varsayılan olarak gizli anahtarları engeller, yalnız allowKeys ile izin verir
+  const strict = buildSanitizedEnv({ PATH: "/bin", ANTHROPIC_API_KEY: "sk-1" }, "/tmp/cr");
+  assert.equal(strict.ANTHROPIC_API_KEY, undefined);
+  const opted = buildSanitizedEnv({ PATH: "/bin", ANTHROPIC_API_KEY: "sk-1" }, "/tmp/cr", { allowKeys: ["ANTHROPIC_API_KEY"] });
+  assert.equal(opted.ANTHROPIC_API_KEY, "sk-1");
 });

@@ -85,12 +85,20 @@ function isUsableClaim(claim) {
 function restrictEvidence(spec, allowedIds) {
   const kept = spec.evidenceIds.filter((id) => allowedIds.has(id));
   if (kept.length === spec.evidenceIds.length) return spec;
-  const result = { ...spec, evidenceIds: kept };
-  if (kept.length === 0) {
-    result.openQuestion = true;
-    result.openQuestionReason = FILTERED_EVIDENCE;
-  }
-  return result;
+  // Kanıtlardan biri bile Clean Room filtresinde elendiyse (karışık kod+web dahil) metin temizlenir.
+  return {
+    ...spec,
+    evidenceIds: kept,
+    openQuestion: true,
+    openQuestionReason: FILTERED_EVIDENCE,
+    title: `${spec.id}: Siyah-kutu gözlemle doğrulanacak davranış`,
+    observableBehavior:
+      "Bu maddenin bağlı kanıtları Clean Room filtresinde elendiği için içerik kaldırıldı; davranış siyah-kutu gözlemle yeniden tanımlanmalıdır.",
+    inputs: [],
+    preconditions: [],
+    postconditions: [],
+    errorCodes: [],
+  };
 }
 
 export function buildSpecIr({

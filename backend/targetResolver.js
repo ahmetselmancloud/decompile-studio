@@ -13,7 +13,8 @@ import { computeQuickFingerprint, hasClrHeader, inspectPeBinary } from "./peInsp
 import { isNativeAot } from "./dotnetInspector.js";
 import { runIndexJob } from "./indexWorker.js";
 import { discoverSuiteBinaries, indexNativeSuite } from "./suiteIndexer.js";
-import { linkAsarNativeXEdges, linkIl2CppXEdges } from "./crossBoundary.js";
+import { linkAsarNativeXEdges, linkIl2CppXEdges, linkSuiteXEdges } from "./crossBoundary.js";
+import { inspectFlutterSnapshot } from "./flutterProducer.js";
 import { canIndexWithCore, checkDatabase, indexModuleL2, inspectPe, isReaCoreAvailable } from "./reaCoreBridge.js";
 import { discoverAsarNativeAddons } from "./jsBundleIndexer.js";
 import { extractGoPclntab, extractRustMetadata } from "./nativeSymbols.js";
@@ -504,6 +505,18 @@ export class TargetSession {
         }
         if (this.activeTarget === target && mod.moduleId === target.indexModuleId) this._refreshCoverage(target);
       }
+      if (
+        !signal.aborted &&
+        target.isSuite &&
+        target.suiteResolvedLinks?.length &&
+        typeof this.binaryIndexStore?.replaceXEdgesBatch === "function"
+      ) {
+        try {
+          linkSuiteXEdges(this.binaryIndexStore, target.suiteModules || [], target.suiteResolvedLinks);
+        } catch {
+          // suite L2 sonrası xedges yenilemesi opsiyonel
+        }
+      }
       return result;
     };
     this.l2Done = run().catch((err) => ({ ok: false, reason: err?.message || String(err) }));
@@ -923,10 +936,20 @@ export class TargetSession {
             60_000,
           );
           const aotData = unwrapReaData(aotRes) || {};
+          let snapshotInfo = null;
+          if (appLib) {
+            try {
+              const snapBuf = readZipEntryBuffer(appLib.apkPath, appLib, 32 * 1024 * 1024);
+              snapshotInfo = inspectFlutterSnapshot(snapBuf);
+            } catch {
+              snapshotInfo = null;
+            }
+          }
           flutterInfo = {
             apkPath: targetApkForDart,
             buildFacts,
             summary: aotData.summary || aotData,
+            ...(snapshotInfo ? { snapshot: snapshotInfo } : {}),
             parentEvidenceId: aotData.parent_evidence_id || aotRes.data?.evidence_id || null,
           };
           warnings.push({
@@ -1259,7 +1282,13 @@ export class TargetSession {
             exports: (pe?.exports || []).map((e) => ({ name: e.name, rva: e.rvaNum || 0 })),
           });
         }
-        const jsRefs = nativeMods.map((m, idx) => ({ srcAddr: idx + 1, addonName: m.name, symbol: null, file: target.displayName }));
+        const jsRefs = nativeMods.map((m) => ({
+          srcAddr: 0,
+          kind: "module_ref",
+          addonName: m.name,
+          symbol: null,
+          file: target.displayName,
+        }));
         linkAsarNativeXEdges(store, jsMod.id, nativeMods, jsRefs);
         target.indexModuleId = jsMod.id;
       } catch {
@@ -1385,6 +1414,7 @@ export class TargetSession {
       indexModuleId: primary?.moduleId || null,
       suiteModules: suite.modules.map(({ peInfo: _p, ...m }) => m),
       suiteLinks: suite.links,
+      suiteResolvedLinks: suite.resolvedLinks || [],
       ipcHints: suite.ipcHints || [],
       coverage,
       limitations: suite.limitations || [],
@@ -1745,12 +1775,11 @@ export class TargetSession {
           path: `${detected.path}!il2cpp`, displayName: `${path.basename(detected.path)} (IL2CPP)`, format: "il2cpp", arch: "il2cpp", addrKind: "il_token",
         });
         const methods = [];
-        let token = 0x06000001;
         for (const [rva, labels] of il2cppIndex.rvaToMethods) {
           if (methods.length >= 100_000) break;
           for (const label of labels) {
             const dot = label.lastIndexOf(".");
-            methods.push({ methodToken: token++, className: dot > 0 ? label.slice(0, dot) : "", name: dot > 0 ? label.slice(dot + 1) : label, rva });
+            methods.push({ methodToken: null, className: dot > 0 ? label.slice(0, dot) : "", name: dot > 0 ? label.slice(dot + 1) : label, rva });
           }
         }
         if (methods.length) linkIl2CppXEdges(this.binaryIndexStore, managedMod.id, indexModuleId, methods);

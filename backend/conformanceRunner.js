@@ -17,8 +17,17 @@ export const DEFAULT_NORMALIZE_RULES = [
   { name: "posix-temp-path", pattern: /(?<![\w.~/-])(?:(?:\/private)?\/var\/folders\/[^\s"'<>]+?\/T|(?:\/private)?(?:\/var)?\/tmp)\/[^\s"'<>|:,;()]*/g, replacement: "<TMP_PATH>" },
   { name: "iso8601", pattern: /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?/g, replacement: "<TIMESTAMP>" },
   { name: "uuid", pattern: /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, replacement: "<UUID>" },
-  { name: "hex-pointer", pattern: /\b0x[0-9a-f]{8,16}\b/gi, replacement: "<ADDR>" },
 ];
+
+export const OPTIONAL_NORMALIZE_RULES = Object.freeze({
+  "hex-pointer": { name: "hex-pointer", pattern: /\b0x[0-9a-f]{8,16}\b/gi, replacement: "<ADDR>" },
+});
+
+function resolveOptionalRules(enableRules = []) {
+  return (Array.isArray(enableRules) ? enableRules : [])
+    .filter((name) => Object.hasOwn(OPTIONAL_NORMALIZE_RULES, name))
+    .map((name) => OPTIONAL_NORMALIZE_RULES[name]);
+}
 
 function compileRule({ pattern, flags, replacement = "<NORMALIZED>" }) {
   const source = pattern instanceof RegExp ? pattern.source : String(pattern);
@@ -26,18 +35,18 @@ function compileRule({ pattern, flags, replacement = "<NORMALIZED>" }) {
   return { pattern: new RegExp(source, base.includes("g") ? base : `${base}g`), replacement };
 }
 
-function serializeNormalize({ normalizeFields = [], customRules = [] } = {}) {
+function serializeNormalize({ normalizeFields = [], customRules = [], enableRules = [] } = {}) {
   const rules = customRules.map((rule) => {
     if (typeof rule.replacement === "function") throw new TypeError("Golden vector rules require string replacements");
     const { pattern, replacement } = compileRule(rule);
     return { name: rule.name ?? "custom", pattern: pattern.source, flags: pattern.flags, replacement };
   });
-  return { normalizeFields: [...normalizeFields], customRules: rules };
+  return { normalizeFields: [...normalizeFields], customRules: rules, enableRules: [...enableRules] };
 }
 
-export function normalizeOracleOutput(value, { normalizeFields = [], customRules = [] } = {}) {
+export function normalizeOracleOutput(value, { normalizeFields = [], customRules = [], enableRules = [] } = {}) {
   const fields = new Set(normalizeFields.map((f) => String(f).toLowerCase()));
-  const rules = [...DEFAULT_NORMALIZE_RULES, ...customRules.map(compileRule)];
+  const rules = [...DEFAULT_NORMALIZE_RULES, ...resolveOptionalRules(enableRules), ...customRules.map(compileRule)];
   const seen = new Set();
   const walk = (node) => {
     if (typeof node === "string") return rules.reduce((s, r) => s.replace(r.pattern, r.replacement), node);
@@ -285,7 +294,8 @@ export function evaluateExpectation(expected, actual, tolerance = {}) {
 export function classifyMismatch({ status, spec = null, oracleVariance = false, ran = true } = {}) {
   if (status === "passed" || status === "within_tolerance") return null;
   if (status === "unobserved") return "spec_gap";
-  if (!ran || oracleVariance) return "oracle_noise";
+  if (!ran) return "impl_bug";
+  if (oracleVariance) return "oracle_noise";
   if (spec?.openQuestion || (spec && Array.isArray(spec.evidenceIds) && spec.evidenceIds.length === 0)) return "spec_gap";
   return "impl_bug";
 }

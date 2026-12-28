@@ -133,14 +133,17 @@ function renderRow(result) {
   </tr>`;
 }
 
-function renderRows(results) {
+function renderRows(results, goldenCount = 0) {
   const head = ["Spec", "Test", "Durum", "Uyuşmazlık"]
     .map((label) => `<th scope="col">${esc(tr(label))}</th>`)
     .join("");
+  const emptyText = goldenCount > 0
+    ? tr(`${num(goldenCount)} golden vektör bulundu, ancak aday çalıştırıcı bağlı olmadığı için uygunluk testi çalıştırılmadı`)
+    : tr("Golden vektör tanımlanmadı — uygunluk testi çalıştırılmadı");
   setHtml("rebuildMatrixRows", results.length
     ? `<table class="rm-table"><thead><tr>${head}</tr></thead>
        <tbody>${results.map(renderRow).join("")}</tbody></table>`
-    : `<p class="rm-empty">${esc(tr("Sonuç yok"))}</p>`);
+    : `<p class="rm-empty">${esc(emptyText)}</p>`);
 }
 
 export function renderRebuildMatrix(report) {
@@ -151,11 +154,12 @@ export function renderRebuildMatrix(report) {
     return;
   }
   const matrix = report.matrix ?? {};
+  const goldenCount = Number(report.audit?.sanitizedInputCount || 0);
   setHtml("rebuildLegalNotice", esc(tr(report.legalNotice || "")));
   renderAudit(report.audit);
   renderSummary(matrix, report.specCoverage ?? matrix.specCoverage);
   renderGaps(list(report.specGaps));
-  renderRows(list(matrix.results));
+  renderRows(list(matrix.results), goldenCount);
   box.classList.remove("hidden");
 }
 

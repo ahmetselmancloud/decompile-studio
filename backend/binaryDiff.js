@@ -27,7 +27,7 @@ const PAGE_SIZE = 1000;
 const MIN_SCORE = 0.55;
 const MAX_STRING_DF = 50;
 const AUTO_NAME = /^(?:(?:sub|fun|func|fn|loc|nullsub|unknown|thunk)(?:_+(?:0x)?[0-9a-f]+)?|(?:0x)?[0-9a-f]+)$/i;
-const ORDER = { changed: 0, added: 1, removed: 2, moved: 3, exact: 4 };
+const ORDER = { changed: 0, added: 1, removed: 2, moved: 3, uncomparable: 4, exact: 5 };
 
 const toLines = (text) => (text ? String(text).replace(/\r?\n$/, "").split(/\r?\n/) : []);
 
@@ -173,8 +173,13 @@ export async function diffStores({ oldStore, newStore, oldModuleId = null, newMo
     if (usedOld.has(o) || usedNew.has(n)) return;
     usedOld.add(o);
     usedNew.add(n);
+    const bothEmpty = !o.bodyHash && !n.bodyHash;
     const identical = o.bodyHash && o.bodyHash === n.bodyHash;
-    const status = identical ? (o.rva === n.rva ? "exact" : "moved") : "changed";
+    const status = method === "symbol_name" && bothEmpty
+      ? "uncomparable"
+      : identical
+        ? (o.rva === n.rva ? "exact" : "moved")
+        : "changed";
     all.push(item(status, method, Math.round(confidence * 1000) / 1000, o, n, ambiguous));
   };
   const oldLeft = () => oldSide.functions.filter((f) => !usedOld.has(f));
@@ -234,7 +239,7 @@ export async function diffStores({ oldStore, newStore, oldModuleId = null, newMo
   for (const fn of oldLeft()) all.push(item("removed", null, 0, fn, null));
   for (const fn of newLeft()) all.push(item("added", null, 0, null, fn));
 
-  const summary = { exact: 0, moved: 0, changed: 0, added: 0, removed: 0, ambiguousHashes };
+  const summary = { exact: 0, moved: 0, changed: 0, added: 0, removed: 0, uncomparable: 0, ambiguousHashes };
   for (const entry of all) summary[entry.status]++;
   const items = all.sort((x, y) => ORDER[x.status] - ORDER[y.status]).slice(0, Math.max(0, limit));
   for (const entry of items) {
@@ -267,12 +272,9 @@ export async function compareBinaryIndexes({ oldDb, newDb, oldModuleId = null, n
     if (typeof db === "string" && db !== ":memory:") validateIndexDbReadOnly(db);
   }
   if (onDisk && (await isReaCoreAvailable())) {
-    try {
-      const result = await diffIndexes({ oldDb, newDb, oldModule: oldModuleId, newModule: newModuleId, limit, signal });
-      if (result?.ok === true) return result;
-    } catch (error) {
-      if (signal?.aborted) throw error;
-    }
+    const result = await diffIndexes({ oldDb, newDb, oldModule: oldModuleId, newModule: newModuleId, limit, signal });
+    if (result?.ok === true) return result;
+    throw new Error(result?.reason || result?.error || "rea-core diff başarısız.");
   }
   let oldStore;
   let newStore;
@@ -285,17 +287,27 @@ export async function compareBinaryIndexes({ oldDb, newDb, oldModuleId = null, n
   }
 }
 
-export async function relocateDiffAnnotations({ annotations, oldFingerprint, newFingerprint, diffReport }) {
+export async function relocateDiffAnnotations({
+  annotations, oldFingerprint, newFingerprint, diffReport, newStore = null, newModuleId = null,
+}) {
   const ambiguous = diffReport?.summary?.ambiguousHashes ?? 0;
   const records = await annotations.list(oldFingerprint);
-  const byHash = new Map();
-  const duplicates = new Set();
-  for (const { method, ambiguous: isAmbiguous, oldRva, newRva, bodyHash } of diffReport?.items ?? []) {
-    if (method !== "body_hash" || isAmbiguous || oldRva == null || newRva == null || !bodyHash) continue;
-    if (byHash.has(bodyHash)) duplicates.add(bodyHash);
-    byHash.set(bodyHash, [newRva]);
+  let byHash;
+  if (typeof newStore?.rvasByBodyHash === "function" && newModuleId != null) {
+    const hashes = (Array.isArray(records) ? records : [...(records ?? [])])
+      .map((r) => String(r?.bodyHash ?? r?.body_hash ?? "").split("+")[0])
+      .filter(Boolean);
+    byHash = hashes.length ? newStore.rvasByBodyHash(newModuleId, hashes) : new Map();
+  } else {
+    byHash = new Map();
+    const duplicates = new Set();
+    for (const { method, ambiguous: isAmbiguous, oldRva, newRva, bodyHash } of diffReport?.items ?? []) {
+      if (method !== "body_hash" || isAmbiguous || oldRva == null || newRva == null || !bodyHash) continue;
+      if (byHash.has(bodyHash)) duplicates.add(bodyHash);
+      byHash.set(bodyHash, [newRva]);
+    }
+    for (const hash of duplicates) byHash.delete(hash);
   }
-  for (const hash of duplicates) byHash.delete(hash);
   if (!(records?.length ?? records?.size) || !byHash.size) return { moved: 0, conflicts: 0, ambiguous };
 
   const result = await annotations.relocate(newFingerprint, oldFingerprint, byHash);

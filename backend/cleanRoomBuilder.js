@@ -53,10 +53,20 @@ function touchesRoot(candidate, roots) {
   return roots.some((root) => isInsideRoot(candidate, root) || isInsideRoot(real, realPathOf(root)));
 }
 
-export function buildSanitizedEnv(baseEnv = process.env, buildDir = "") {
+const PROVIDER_AUTH_ENV = Object.freeze({
+  claude: ["ANTHROPIC_API_KEY"],
+  codex: ["OPENAI_API_KEY"],
+  gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+  opencode: ["OPENCODE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"],
+});
+
+export function buildSanitizedEnv(baseEnv = process.env, buildDir = "", { allowKeys = [] } = {}) {
   const env = {};
   for (const [key, value] of Object.entries(baseEnv || {})) {
     if (SAFE_ENV.has(key.toUpperCase()) && !SENSITIVE_ENV_RE.test(key) && value !== undefined) env[key] = value;
+  }
+  for (const key of allowKeys) {
+    if (baseEnv && baseEnv[key] !== undefined) env[key] = baseEnv[key];
   }
   env.CLEAN_ROOM_MODE = "1";
   env.CLEAN_ROOM_BUILD_DIR = path.resolve(buildDir);
@@ -216,6 +226,10 @@ export async function runCleanRoomRebuild({
   record("write_golden", goldenPath, true);
 
   const sanitizedEnv = buildSanitizedEnv(process.env, dir);
+  const cliAllowKeys = settings?.allowCleanRoomProviderAuth === true
+    ? (PROVIDER_AUTH_ENV[String(settings?.cliProvider || "").toLowerCase()] || [])
+    : [];
+  const cliEnv = cliAllowKeys.length ? buildSanitizedEnv(process.env, dir, { allowKeys: cliAllowKeys }) : sanitizedEnv;
   const logs = [];
   const emitLog = (line) => {
     const text = String(line ?? "");
@@ -242,7 +256,7 @@ export async function runCleanRoomRebuild({
   } else {
     await runRebuildWithCli({
       settings, outputDir: dir, specPath, userGoal, targetStack, analysisMode: "clean-room",
-      signal, env: sanitizedEnv, onLog: emitLog,
+      signal, env: cliEnv, onLog: emitLog,
     });
   }
 

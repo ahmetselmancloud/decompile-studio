@@ -157,12 +157,15 @@ fn tokens(f: &Func, matched: &HashMap<i64, i64>) -> BTreeSet<String> {
     f.callees.iter().filter_map(|(rva, name)| matched.get(rva).map(|m| format!("@{m}")).or_else(|| name.clone())).collect()
 }
 
-fn structural(old: &[Func], new: &[Func], used_old: &[bool], used_new: &[bool], matches: &[Match]) -> Vec<(usize, usize, f64)> {
+fn structural(old: &[Func], new: &[Func], used_old: &[bool], used_new: &[bool], matches: &[Match]) -> (Vec<(usize, usize, f64)>, bool) {
     let (mut old_map, mut new_map) = (HashMap::new(), HashMap::new());
     for (o, n) in matches.iter().filter_map(|m| Some((m.old?, m.new?))) {
         old_map.insert(old[o].rva, old[o].rva);
         new_map.insert(new[n].rva, old[o].rva);
     }
+    let old_unused = (0..old.len()).filter(|&o| !used_old[o]).count();
+    let new_unused = (0..new.len()).filter(|&n| !used_new[n]).count();
+    let capped = old_unused > MAX_CANDIDATES || new_unused > MAX_CANDIDATES;
     let mut by_string: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut by_size: HashMap<u32, Vec<usize>> = HashMap::new();
     let mut new_tokens = HashMap::new();
@@ -182,7 +185,16 @@ fn structural(old: &[Func], new: &[Func], used_old: &[bool], used_new: &[bool], 
             let g = &new[n];
             let max = f.size.max(g.size);
             let ratio = if max > 0 { f.size.min(g.size).max(0) as f64 / max as f64 } else { 0.0 };
-            let score = 0.55 * jaccard(&f.strings, &g.strings) + 0.25 * ratio + 0.20 * new_tokens.get(&n).map_or(0.0, |t| jaccard(&callees, t));
+            let callee_sim = new_tokens.get(&n).map_or(0.0, |t| jaccard(&callees, t));
+            let score = if f.strings.is_empty() && g.strings.is_empty() {
+                if !callees.is_empty() || new_tokens.get(&n).is_some_and(|t| !t.is_empty()) {
+                    0.45 * ratio + 0.55 * callee_sim
+                } else {
+                    0.0
+                }
+            } else {
+                0.55 * jaccard(&f.strings, &g.strings) + 0.25 * ratio + 0.20 * callee_sim
+            };
             if score < THRESHOLD {
                 continue;
             }
@@ -196,7 +208,7 @@ fn structural(old: &[Func], new: &[Func], used_old: &[bool], used_new: &[bool], 
     }
     let mut out: Vec<_> = best_old.into_iter().filter(|(o, (n, _))| best_new.get(n).is_some_and(|b| b.0 == *o)).map(|(o, (n, s))| (o, n, s)).collect();
     out.sort_by_key(|p| p.0);
-    out
+    (out, capped)
 }
 
 pub fn run(o: &Options) -> Result<String, String> {
@@ -235,8 +247,13 @@ pub fn run(o: &Options) -> Result<String, String> {
     for (i, f) in old.iter().enumerate() {
         let Some(k) = name_key(f) else { continue };
         if let (false, Some(Some(_)), Some(&Some(j))) = (used_old[i], left_n.get(k), right_n.get(k)) {
-            let same = !f.hash.is_empty() && f.hash == new[j].hash;
-            let status = if !same { "changed" } else if f.rva == new[j].rva { "exact" } else { "moved" };
+            let status = if f.hash.is_empty() && new[j].hash.is_empty() {
+                "uncomparable"
+            } else if !f.hash.is_empty() && f.hash == new[j].hash {
+                if f.rva == new[j].rva { "exact" } else { "moved" }
+            } else {
+                "changed"
+            };
             (used_old[i], used_new[j]) = (true, true);
             matches.push(Match { old: Some(i), new: Some(j), status, method: Some("symbol_name"), confidence: 0.95, ambiguous: false });
         }
@@ -300,14 +317,15 @@ pub fn run(o: &Options) -> Result<String, String> {
         }
     }
 
-    for (i, j, score) in structural(old, new, &used_old, &used_new, &matches) {
+    let (struct_pairs, struct_capped) = structural(old, new, &used_old, &used_new, &matches);
+    for (i, j, score) in struct_pairs {
         (used_old[i], used_new[j]) = (true, true);
         matches.push(Match { old: Some(i), new: Some(j), status: "changed", method: Some("structural"), confidence: score, ambiguous: false });
     }
     matches.extend((0..old.len()).filter(|&i| !used_old[i]).map(|i| Match { old: Some(i), new: None, status: "removed", method: None, confidence: 0.0, ambiguous: false }));
     matches.extend((0..new.len()).filter(|&j| !used_new[j]).map(|j| Match { old: None, new: Some(j), status: "added", method: None, confidence: 0.0, ambiguous: false }));
 
-    let order = ["changed", "added", "removed", "moved", "exact"];
+    let order = ["changed", "added", "removed", "moved", "uncomparable", "exact"];
     matches.sort_by_key(|m| (order.iter().position(|s| *s == m.status), m.old.map(|i| old[i].rva), m.new.map(|j| new[j].rva)));
     let count = |s: &str| matches.iter().filter(|m| m.status == s).count();
     let items: Vec<Value> = matches.iter().take(o.limit.max(1)).map(|m| {
@@ -324,8 +342,13 @@ pub fn run(o: &Options) -> Result<String, String> {
         })
     }).collect();
     let summary = json!({"exact": count("exact"), "moved": count("moved"), "changed": count("changed"),
-        "added": count("added"), "removed": count("removed"), "ambiguousHashes": ambiguous.len()});
-    Ok(json!({"ok": true, "engine": "rea-core", "old": a.meta, "new": b.meta, "summary": summary, "items": items}).to_string())
+        "added": count("added"), "removed": count("removed"), "uncomparable": count("uncomparable"), "ambiguousHashes": ambiguous.len()});
+    let limitations = if struct_capped {
+        json!([{"code": "structural_candidate_cap", "severity": "info", "message": format!("Yapısal eşleştirme her tarafta ilk {MAX_CANDIDATES} eşleşmemiş fonksiyonla sınırlandı.")}])
+    } else {
+        json!([])
+    };
+    Ok(json!({"ok": true, "engine": "rea-core", "old": a.meta, "new": b.meta, "summary": summary, "limitations": limitations, "items": items}).to_string())
 }
 
 #[cfg(test)]
@@ -426,5 +449,18 @@ mod tests {
         let out = diff("struct", &(func(16, "sub_10", "a") + &xref(16)), &(func(48, "sub_30", "b") + &xref(48)));
         assert_eq!(out["summary"]["changed"], 1);
         assert_eq!(out["items"][0]["method"], "structural");
+    }
+
+    #[test]
+    fn matches_zero_string_functions_by_callees_and_marks_empty_hash_uncomparable() {
+        let call = |src, dst| format!("INSERT INTO edges VALUES(1,{src},{dst},'call_direct',1.0,{src});");
+        let old = [func(16, "anchor", "h_anc"), func(64, "sub_40", "h_old"), func(128, "EmptyStub", ""), call(64, 16)].concat();
+        let new = [func(16, "anchor", "h_anc"), func(80, "sub_50", "h_new"), func(128, "EmptyStub", ""), call(80, 16)].concat();
+        let out = diff("nostr_uncomp", &old, &new);
+        assert_eq!(out["summary"]["uncomparable"], 1);
+        assert_eq!(out["summary"]["changed"], 1);
+        assert_eq!(out["summary"]["added"], 0);
+        assert_eq!(out["summary"]["removed"], 0);
+        assert_eq!(out["limitations"].as_array().expect("lim").len(), 0);
     }
 }

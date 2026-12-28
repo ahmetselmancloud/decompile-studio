@@ -7,6 +7,8 @@ export const DART_SNAPSHOT_SYMBOLS = Object.freeze([
   "_kDartVmSnapshotInstructions",
   "_kDartIsolateSnapshotData",
   "_kDartIsolateSnapshotInstructions",
+  "_kDartSnapshotData",
+  "_kDartSnapshotText",
 ]);
 
 const SCAN_CAP = 16 * 1024 * 1024;
@@ -67,7 +69,9 @@ export function inspectFlutterSnapshot(input) {
     }
     const text = buf.toString("latin1");
     result.symbolsFound = DART_SNAPSHOT_SYMBOLS.filter((s) => text.includes(s));
-    result.isFlutterAot = DART_SNAPSHOT_SYMBOLS.slice(2).every((s) => result.symbolsFound.includes(s));
+    const hasClassic = result.symbolsFound.includes("_kDartIsolateSnapshotData") && result.symbolsFound.includes("_kDartIsolateSnapshotInstructions");
+    const hasModern = result.symbolsFound.includes("_kDartSnapshotData") && result.symbolsFound.includes("_kDartSnapshotText");
+    result.isFlutterAot = hasClassic || hasModern;
     result.dartVersion = (text.match(new RegExp(`(?<![\\d.])${VER}\\s*\\(`)) ?? text.match(new RegExp(`dart_version["':=\\s]+${VER}`)))?.[1] ?? null;
     result.snapshotHash = findHash(buf, text);
     result.arch = detectArch(buf);

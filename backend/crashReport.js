@@ -22,21 +22,39 @@ const PATHS = [
 ];
 const BINARIES = /[^\s"'\\/<>()=:,]+\.(?:exe|dll|sys|so(?:\.\d+)*|dylib|bin|elf|o|obj|lib|a|apk|ipa|dex|jar|class|wasm|efi|ko|drv|ocx|scr|msi|img|rom|fw|hex|pdb|i64|idb)\b/gi;
 
+const SYMBOLS = [
+  /\b(?:sub|FUN|loc|nullsub|thunk)_[0-9a-f]{3,}\b/gi,
+  /\b[A-Za-z_]\w*(?:::[A-Za-z_~]\w+)+\b/g,
+  /\b_{1,2}Z[A-Za-z0-9_]{3,}\b/g,
+  /\b_R[A-Za-z0-9_]{3,}\b/g,
+  /\?[A-Za-z0-9_@]+@@[A-Za-z0-9_@$?]+/g,
+];
+
+function currentUsername() {
+  try {
+    const name = os.userInfo().username;
+    return typeof name === "string" && name.trim().length >= 3 ? name.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
 export function sanitizeCrashText(text = "", { redactTerms = [] } = {}) {
   let out = String(text ?? "").slice(0, 8000);
   for (const re of SECRETS) out = out.replace(re, "<SECRET>");
   for (const re of PATHS) out = out.replace(re, (m) => "<PATH>" + m.match(/[').,;]*$/)[0]);
-  const terms = [...redactTerms, os.homedir()]
+  const terms = [...redactTerms, os.homedir(), currentUsername()]
     .filter((t) => typeof t === "string" && t.trim().length > 1)
     .sort((a, b) => b.length - a.length);
   for (const term of terms) {
     out = out.replace(new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "<REDACTED>");
   }
-  return out
+  out = out
     .replace(BINARIES, "<REDACTED>")
     .replace(/0x[0-9a-f]+/gi, "<ADDR>")
-    .replace(/\b(?=[a-f]*\d)[0-9a-f]{8,}\b/gi, "<ADDR>")
-    .replace(/"[^"\n]{16,}"|'[^'\n]{16,}'|`[^`\n]{16,}`/g, '"<STRING>"');
+    .replace(/\b(?=[a-f]*\d)[0-9a-f]{8,}\b/gi, "<ADDR>");
+  for (const re of SYMBOLS) out = out.replace(re, "<SYMBOL>");
+  return out.replace(/"[^"\n]{2,}"|'[^'\n]{2,}'|`[^`\n]{2,}`/g, '"<STRING>"');
 }
 
 function toSlashPath(value) {

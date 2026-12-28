@@ -88,6 +88,23 @@ function parseRva(value) {
   return Number.isInteger(n) && n >= 0 && n <= 0xffffffff ? n : null;
 }
 
+export function normalizeFridaEdges(edges = [], findContainingFunctionRva = null) {
+  const merged = new Map();
+  for (const edge of Array.isArray(edges) ? edges : []) {
+    let srcRva = edge?.srcRva ?? null;
+    if (typeof findContainingFunctionRva === "function" && srcRva != null) {
+      const fnRva = findContainingFunctionRva(srcRva);
+      if (fnRva != null) srcRva = fnRva;
+    }
+    const key = `${srcRva}:${edge?.dstRva}`;
+    const count = Number(edge?.count ?? 1);
+    const prev = merged.get(key);
+    if (prev) prev.count += count;
+    else merged.set(key, { ...edge, srcRva, count });
+  }
+  return [...merged.values()];
+}
+
 export function buildReadOnlyFridaScript({ moduleName, rvas = [], maxEvents = 5000 } = {}) {
   const valid = [...new Set((Array.isArray(rvas) ? rvas : []).map(parseRva).filter((n) => n !== null))];
   const targets = valid.slice(0, MAX_D1_FUNCTIONS);

@@ -329,11 +329,11 @@ export class Workbench {
   }
 
   /** Eski ikili dosya veya SQLite indeksini aktif hedefle karşılaştırır. */
-  async diff({ otherPath = "", oldDb = null, newDb = null, oldModuleId = null, newModuleId = null, limit = 500 } = {}) {
+  async diff({ otherPath = "", oldDb = null, newDb = null, oldModuleId = null, newModuleId = null, limit = 500, signal = null } = {}) {
     if (oldDb && newDb) {
-      return await compareBinaryIndexes({ oldDb, newDb, oldModuleId, newModuleId, limit });
+      return await compareBinaryIndexes({ oldDb, newDb, oldModuleId, newModuleId, limit, signal });
     }
-    const { target, id } = this.#module();
+    const { target, mod, id } = this.#module();
     const other = String(otherPath || "").trim();
     if (!other || !fs.existsSync(other)) throw new Error("Karşılaştırılacak eski dosya bulunamadı.");
     const resolvedNewDb = this.store.dbPath;
@@ -356,9 +356,10 @@ export class Workbench {
           packedLikely: Boolean(info.packedLikely), pdataCoverage: info.pdataStats?.coverageRatio ?? 0,
           limitations: info.limitations ?? [],
         });
-        if (!saved.reused) {
+        const oldReady = saved.reused && tempStore.getModuleById(saved.id)?.stageL2 === 1;
+        if (!oldReady) {
           if (useCore) {
-            const res = await indexModuleL2({ filePath: other, dbPath: resolvedOldDb, moduleId: saved.id, stage: "l2" });
+            const res = await indexModuleL2({ filePath: other, dbPath: resolvedOldDb, moduleId: saved.id, stage: "l2", signal });
             if (!res.ok) throw new Error(res.reason || "Eski dosya indekslenemedi.");
           } else {
             tempStore.replaceFunctionsBatch(saved.id, info.functions ?? []);
@@ -370,9 +371,17 @@ export class Workbench {
       }
     }
     const report = await compareBinaryIndexes({
-      oldDb: resolvedOldDb, newDb: resolvedNewDb, oldModuleId, newModuleId: newModuleId ?? id, limit,
+      oldDb: resolvedOldDb, newDb: resolvedNewDb, oldModuleId, newModuleId: newModuleId ?? id, limit, signal,
     });
-    return { ...report, oldPath: /\.db$/i.test(other) ? null : other, newPath: target.path };
+    const limitations = [...(report.limitations || [])];
+    if (mod?.stageL2 !== 1) {
+      limitations.push({
+        code: "active_l2_incomplete",
+        severity: "warning",
+        message: "Aktif hedefin L2 indeksi henüz tamamlanmadı; fark sonuçları eksik olabilir.",
+      });
+    }
+    return { ...report, limitations, oldPath: /\.db$/i.test(other) ? null : other, newPath: target.path };
   }
 
   /** İki sürüm arasındaki fonksiyon assembly veya metin satır farkını üretir. */
@@ -396,7 +405,16 @@ export class Workbench {
   }
 
   async relocateDiff({ oldFingerprint, newFingerprint, diffReport } = {}) {
-    const result = await relocateDiffAnnotations({ annotations: this.annotations, oldFingerprint, newFingerprint, diffReport });
+    let newModuleId = null;
+    try { newModuleId = this.#module().id; } catch { /* ignore */ }
+    const result = await relocateDiffAnnotations({
+      annotations: this.annotations,
+      oldFingerprint,
+      newFingerprint,
+      diffReport,
+      newStore: this.store,
+      newModuleId,
+    });
     if (result.moved > 0) this.onChange();
     return result;
   }

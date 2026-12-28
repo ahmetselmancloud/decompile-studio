@@ -255,23 +255,35 @@ export async function hybridRetrieve({
     });
   }
 
-  const ranked = [...candidates.values()]
-    .map(({ ranks, ...c }) => ({
-      rva: c.rva,
-      rvaHex: c.rvaHex,
-      name: c.name ?? `sub_${c.rvaHex.slice(2)}`,
-      score: computeRrfScore(ranks) * libraryFactor(libs.get(c.rva)),
-      ...(libs.has(c.rva) && { library: libs.get(c.rva).lib }),
-      channels: Object.keys(ranks),
-      matchedStrings: c.matchedStrings,
-      hops: c.hops,
-      inDegree: c.inDegree,
-    }))
-    .sort((a, b) => b.score - a.score || a.rva - b.rva);
-
   const crossNeighbors = typeof indexStore.listXEdges === "function" && seedRvas.length
     ? await guard("crossBoundary", () => crossBoundaryNeighbors(indexStore, moduleId, seedRvas, { limit: 30 }), [])
     : [];
+  const crossBonus = new Map();
+  for (const edge of crossNeighbors) {
+    const rva = Number(edge.srcRva);
+    if (!(rva > 0)) continue;
+    const bonus = 0.004 * (Number(edge.confidence) || 0.7);
+    crossBonus.set(rva, Math.max(crossBonus.get(rva) ?? 0, bonus));
+  }
+
+  const ranked = [...candidates.values()]
+    .map(({ ranks, ...c }) => {
+      const bonus = crossBonus.get(c.rva) ?? 0;
+      const channels = Object.keys(ranks);
+      if (bonus > 0 && !channels.includes("cross_boundary")) channels.push("cross_boundary");
+      return {
+        rva: c.rva,
+        rvaHex: c.rvaHex,
+        name: c.name ?? `sub_${c.rvaHex.slice(2)}`,
+        score: computeRrfScore(ranks) * libraryFactor(libs.get(c.rva)) + bonus,
+        ...(libs.has(c.rva) && { library: libs.get(c.rva).lib }),
+        channels,
+        matchedStrings: c.matchedStrings,
+        hops: c.hops,
+        inDegree: c.inDegree,
+      };
+    })
+    .sort((a, b) => b.score - a.score || a.rva - b.rva);
 
   return {
     ok: true,

@@ -24,6 +24,7 @@ import {
   detectDynamicCapabilities,
   verifyReadOnlyScript,
   buildReadOnlyFridaScript,
+  normalizeFridaEdges,
   buildObservationPlan,
 } from "../../backend/dynamicRunner.js";
 import {
@@ -301,4 +302,88 @@ test("P1-14: openDynamicStoreSafe closes handle, renames corrupt observations.db
   const files = await fs.readdir(dir);
   assert.ok(files.some((f) => f.startsWith("observations.db.corrupt.")), `expected .corrupt backup, got ${files}`);
   assert.equal(warnings.length, 1);
+});
+
+test("Faz B4: Frida returnAddress normalizes to function start, mid-file corrupt observations.db caught by quick_check, and crashReport redacts short strings/symbols/username", async (t) => {
+  // P1-13: Frida returnAddress (0x1015) → içeren fonksiyon başlangıcı (0x1000)
+  const finder = (rva) => (rva >= 0x1000 && rva < 0x1080 ? 0x1000 : null);
+  const normalized = normalizeFridaEdges(
+    [{ srcRva: 0x1015, dstRva: 0x2000, count: 2 }, { srcRva: 0x1040, dstRva: 0x2000, count: 3 }],
+    finder,
+  );
+  assert.deepEqual(normalized, [{ srcRva: 0x1000, dstRva: 0x2000, count: 5 }]);
+
+  const mem = new DynamicObservationStore(":memory:");
+  mem.recordRun({ runId: "r-frida", moduleFingerprint: "fp-f", level: "D1", tool: "frida" });
+  mem.recordObservations({
+    runId: "r-frida", moduleFingerprint: "fp-f", expectedFingerprint: "fp-f",
+    events: [{ srcRva: 0x1015, dstRva: 0x2000, count: 1 }],
+    resolveSrcRva: finder,
+  });
+  const summary = mem.edgeSummary("fp-f", [{ srcRva: 0x1000, dstRva: 0x2000 }]);
+  assert.equal(summary.edges[0].state, "dynamic_confirmed");
+  assert.equal(summary.edges.length, 1);
+  mem.close();
+
+  // Faz A P2: ortası bozuk SQLite dosyası PRAGMA quick_check ile yakalanır
+  const dir = await tempDir(t);
+  const midCorrupt = path.join(dir, "mid.db");
+  const init = new DynamicObservationStore(midCorrupt);
+  init.recordRun({ runId: "r1", moduleFingerprint: "fp-1", level: "D0" });
+  init.recordObservations({ runId: "r1", moduleFingerprint: "fp-1", events: [{ srcRva: 0x10, dstRva: 0x20, count: 1 }] });
+  init.close();
+  const raw = await fs.readFile(midCorrupt);
+  if (raw.length > 4096) {
+    raw.fill(0xff, 4096, Math.min(raw.length, 8192));
+    await fs.writeFile(midCorrupt, raw);
+    const warnings = [];
+    const recovered = openDynamicStoreSafe(midCorrupt, { warn: (m) => warnings.push(m) });
+    recovered.recordRun({ runId: "r2", moduleFingerprint: "fp-2", level: "D0" });
+    assert.equal(recovered.listRuns("fp-2").length, 1);
+    recovered.close();
+    assert.ok((await fs.readdir(dir)).some((f) => f.startsWith("mid.db.corrupt.")));
+  }
+
+  // P2-1: kısa tırnaklı metin, sembol adı, mangled C++/macOS/Rust sembolleri ve kullanıcı adı maskelenir
+  const user = os.userInfo().username;
+  const cleaned = sanitizeCrashText(
+    `fail in Foo::BarBaz _ZN7License5checkEv __ZN7License5checkEv _RNvNtC4core3fmt5write ?check@License@@YA_NXZ sub_140001234 "pin123" user=${user}`,
+  );
+  assert.equal(cleaned.includes("Foo::BarBaz"), false);
+  assert.equal(cleaned.includes("_ZN7License5checkEv"), false);
+  assert.equal(cleaned.includes("__ZN7License5checkEv"), false);
+  assert.equal(cleaned.includes("_RNvNtC4core3fmt5write"), false);
+  assert.equal(cleaned.includes("?check@License@@YA_NXZ"), false);
+  assert.equal(cleaned.includes("sub_140001234"), false);
+  assert.equal(cleaned.includes("pin123"), false);
+  if (user.length >= 3) assert.equal(cleaned.includes(user), false);
+
+  // Bonus P2: yabancı SQLite DB'ye (aynı adlı ama farklı sütunlu dynamic_runs olsa bile) tek bayt dokunulmaz ve bellek yedeğine düşer
+  const { DatabaseSync } = await import("node:sqlite");
+  for (const [name, ddl] of [
+    ["foreign-obs.db", "CREATE TABLE unrelated(id INTEGER PRIMARY KEY); INSERT INTO unrelated VALUES (42);"],
+    ["foreign-same-name.db", "CREATE TABLE dynamic_runs(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO dynamic_runs VALUES (1, 'x');"],
+  ]) {
+    const foreignPath = path.join(dir, name);
+    const fdb = new DatabaseSync(foreignPath);
+    fdb.exec(ddl);
+    fdb.close();
+    const beforeBytes = await fs.readFile(foreignPath);
+    const fStore = openDynamicStoreSafe(foreignPath, { warn: () => {} });
+    fStore.recordRun({ runId: "r-mem", moduleFingerprint: "fp-mem", level: "D0" });
+    assert.equal(fStore.listRuns("fp-mem").length, 1);
+    fStore.close();
+    const afterBytes = await fs.readFile(foreignPath);
+    assert.deepEqual(afterBytes, beforeBytes, `${name} must not be modified`);
+  }
+
+  // Bonus P2: Dart 3.13.7 Flutter sembolleri (_kDartSnapshotData / _kDartSnapshotText)
+  const head313 = Buffer.alloc(64);
+  Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]).copy(head313);
+  head313.writeUInt16LE(3, 16);
+  head313.writeUInt16LE(0xb7, 18);
+  const dart313 = Buffer.concat([head313, Buffer.from("_kDartSnapshotData\x00_kDartSnapshotText\x003.13.7 (stable)\x00")]);
+  const info313 = inspectFlutterSnapshot(dart313);
+  assert.equal(info313.isFlutterAot, true);
+  assert.equal(info313.dartVersion, "3.13.7");
 });

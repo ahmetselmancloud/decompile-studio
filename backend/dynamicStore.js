@@ -60,7 +60,33 @@ function assertFingerprint(actual, expected) {
 
 export class DynamicObservationStore {
   constructor(dbPath = ":memory:") {
-    if (dbPath !== ":memory:") fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+    if (dbPath !== ":memory:") {
+      fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+      if (fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0) {
+        // Yabancı veya bozuk DB'ye yazma/WAL uygulamadan önce salt-okunur kontrol et.
+        const probe = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          const qc = probe.prepare("PRAGMA quick_check(1)").get();
+          const val = qc ? Object.values(qc)[0] : "ok";
+          if (String(val).toLowerCase() !== "ok") throw new Error(`SQLite quick_check failed: ${val}`);
+          const tables = new Set(
+            probe.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map((r) => r.name),
+          );
+          if (tables.size > 0) {
+            const cols = (t) => new Set(probe.prepare(`PRAGMA table_info(${t})`).all().map((r) => r.name));
+            const runCols = tables.has("dynamic_runs") ? cols("dynamic_runs") : new Set();
+            const obsCols = tables.has("observations") ? cols("observations") : new Set();
+            const reqRuns = ["run_id", "module_fingerprint", "scenario", "tool", "tool_version", "level", "trace_path", "captured_at"];
+            const reqObs = ["id", "run_id", "module_fingerprint", "src_rva", "dst_rva", "kind", "count", "captured_at"];
+            if (!reqRuns.every((c) => runCols.has(c)) || !reqObs.every((c) => obsCols.has(c))) {
+              throw new Error("Foreign SQLite database: not an observations store");
+            }
+          }
+        } finally {
+          try { probe.close(); } catch { /* ignore */ }
+        }
+      }
+    }
     this.db = new DatabaseSync(dbPath);
     try {
       if (dbPath !== ":memory:") this.db.exec("PRAGMA journal_mode = WAL");
@@ -91,7 +117,7 @@ export class DynamicObservationStore {
     return { runId, moduleFingerprint };
   }
 
-  recordObservations({ runId, moduleFingerprint, expectedFingerprint, moduleBase = null, moduleSize = 0, events = [] }) {
+  recordObservations({ runId, moduleFingerprint, expectedFingerprint, moduleBase = null, moduleSize = 0, events = [], resolveSrcRva = null }) {
     assertFingerprint(moduleFingerprint, expectedFingerprint);
     const run = this.db.prepare("SELECT module_fingerprint AS fp, captured_at AS at FROM dynamic_runs WHERE run_id = ?").get(runId);
     if (!run) throw new Error(`Unknown runId: ${runId}`);
@@ -102,7 +128,11 @@ export class DynamicObservationStore {
     const batch = new Map();
     let dropped = 0;
     for (const e of events) {
-      const src = resolve(e?.srcAddr, e?.srcRva);
+      let src = resolve(e?.srcAddr, e?.srcRva);
+      if (src !== null && typeof resolveSrcRva === "function") {
+        const fnRva = resolveSrcRva(src);
+        if (fnRva != null) src = normalizeRuntimeAddr(fnRva, 0n, moduleSize);
+      }
       const dst = resolve(e?.dstAddr, e?.dstRva);
       const count = e?.count ?? 1;
       const kind = String(e?.kind ?? "call");
@@ -156,11 +186,16 @@ export class DynamicObservationStore {
     const hasDynamicRuns = this.listRuns(moduleFingerprint).length > 0;
     const keyOf = (src, dst) => `${normalizeRuntimeAddr(src, 0n)}:${normalizeRuntimeAddr(dst, 0n)}`;
     const observed = new Map();
-    for (const o of this.listObservations(moduleFingerprint, { limit: -1 })) {
-      const key = keyOf(o.srcRva, o.dstRva);
-      const hit = observed.get(key) ?? { srcRva: o.srcRva, dstRva: o.dstRva, kind: o.kind, observedCount: 0 };
-      hit.observedCount += o.count;
-      observed.set(key, hit);
+    if (hasDynamicRuns) {
+      const rows = this.db.prepare(`SELECT src_rva AS srcRva, dst_rva AS dstRva, kind, SUM(count) AS count
+        FROM observations WHERE module_fingerprint = ?
+        GROUP BY src_rva, dst_rva, kind ORDER BY count DESC, src_rva, dst_rva LIMIT 10000`).all(moduleFingerprint);
+      for (const o of rows) {
+        const key = keyOf(o.srcRva, o.dstRva);
+        const hit = observed.get(key) ?? { srcRva: o.srcRva, dstRva: o.dstRva, kind: o.kind, observedCount: 0 };
+        hit.observedCount += o.count;
+        observed.set(key, hit);
+      }
     }
     const annotate = (edge, staticExists, observedCount) =>
       ({ ...edge, observedCount, state: classifyEdgeState({ staticExists, observedCount, hasDynamicRuns }) });
@@ -185,19 +220,30 @@ export class DynamicObservationStore {
 
 /**
  * `observations.db` dosyasını güvenli açar; yalnızca gerçek SQLite bozulmasında
- * dosyayı `.corrupt.<ts>` adıyla kenara taşıyıp temiz veritabanı oluşturur.
+ * (veya `PRAGMA quick_check` hatasında) dosyayı `.corrupt.<ts>` adıyla kenara taşıyıp
+ * temiz veritabanı oluşturur. Kilitli/yabancı dosyaya dokunmadan bellek yedeğine düşer.
  */
-export function openDynamicStoreSafe(dbPath, { warn = (msg) => console.warn(msg) } = {}) {
+export function openDynamicStoreSafe(dbPath, { warn = (msg) => console.warn(msg), fallbackToMemory = true } = {}) {
+  const fallback = (err) => {
+    if (!fallbackToMemory) throw err;
+    warn(`[observations] veritabanı açılamadı, geçici bellek deposu kullanılıyor: ${err?.message || err}`);
+    return new DynamicObservationStore(":memory:");
+  };
   try {
     return new DynamicObservationStore(dbPath);
   } catch (err) {
-    if (!dbPath || dbPath === ":memory:" || !isCorruptError(err)) throw err;
-    const stamp = Date.now();
-    for (const suffix of ["", "-wal", "-shm"]) {
-      const f = `${dbPath}${suffix}`;
-      if (fs.existsSync(f)) fs.renameSync(f, `${dbPath}.corrupt.${stamp}${suffix}`);
+    const corrupt = isCorruptError(err) || /quick_check failed/i.test(String(err?.message || ""));
+    if (!dbPath || dbPath === ":memory:" || !corrupt) return fallback(err);
+    try {
+      const stamp = Date.now();
+      for (const suffix of ["", "-wal", "-shm"]) {
+        const f = `${dbPath}${suffix}`;
+        if (fs.existsSync(f)) fs.renameSync(f, `${dbPath}.corrupt.${stamp}${suffix}`);
+      }
+      warn(`[observations] bozuk veritabanı kenara taşındı ve yeniden oluşturuldu: ${err?.message || err}`);
+      return new DynamicObservationStore(dbPath);
+    } catch (recErr) {
+      return fallback(recErr);
     }
-    warn(`[observations] bozuk veritabanı kenara taşındı ve yeniden oluşturuldu: ${err?.message || err}`);
-    return new DynamicObservationStore(dbPath);
   }
 }

@@ -212,3 +212,29 @@ test("Workbench surfaces cross-module edges in xrefs, crossBoundary and graph", 
   assert.equal(crossNodes[0].module, "core.dll");
   assert.ok(graph.edges.some((e) => e.from === 0x1100 && e.to === crossNodes[0].id));
 });
+
+test("Faz B2: synthetic IL2CPP tokens and module-level ASAR links use honest confidence/kind, and hybridRetrieve boosts cross_boundary channel", async (t) => {
+  const { store, exeId, modules, links } = suiteFixture(t);
+  linkSuiteXEdges(store, modules, links);
+  const res = await hybridRetrieve({ indexStore: store, moduleId: exeId, query: "CallLoadPlugin", limit: 5 });
+  assert.ok(res.candidates[0].channels.includes("cross_boundary"));
+
+  const managedId = addModule(store, "Il2Cpp.dll", { format: "il2cpp", addrKind: "il_token" });
+  const nativeId = addModule(store, "GameAssembly.dll");
+  linkIl2CppXEdges(store, managedId, nativeId, [
+    { methodToken: null, className: "Game", name: "Tick", rva: 0x5000 },
+  ]);
+  const ilEdges = queryCrossBoundary(store, nativeId, 0x5000, { limit: 5 });
+  assert.equal(ilEdges.length, 1);
+  assert.equal(ilEdges[0].confidence, 0.65);
+  assert.equal(ilEdges[0].evidence.synthetic, true);
+
+  const jsId = addModule(store, "app.asar", { format: "asar", addrKind: "js_offset" });
+  const addonId = addModule(store, "native.node");
+  linkAsarNativeXEdges(store, jsId, [{ moduleId: addonId, name: "native.node", exports: [] }], [
+    { srcAddr: 0, kind: "module_ref", addonName: "native.node", symbol: null, file: "app.asar" },
+  ]);
+  const asarEdges = queryCrossBoundary(store, jsId, null, { limit: 5 });
+  assert.equal(asarEdges[0].kind, "module_ref");
+  assert.equal(asarEdges[0].confidence, 0.5);
+});

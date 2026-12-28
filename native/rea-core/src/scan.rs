@@ -222,14 +222,20 @@ impl CodeIndex<'_> {
                 let Ok(target) = u32::try_from(ins.near_branch_target()) else { continue };
                 match ins.code() {
                     Code::Call_rel32_64 => {
-                        if self.starts.contains(&target) {
+                        if let Some(slot) = self.iat_thunk_target(target) {
+                            add(Kind::CallIat, slot);
+                        } else if self.starts.contains(&target) {
                             add(Kind::CallDirect, target);
                         } else if self.owners.find_containing_function_rva(target).is_none() && self.is_code(target) {
                             add(Kind::LeafCandidate, target);
                         }
                     }
-                    Code::Jmp_rel32_64 if target != r.parent && self.starts.contains(&target) => {
-                        add(Kind::TailCall, target)
+                    Code::Jmp_rel32_64 if target != r.parent => {
+                        if let Some(slot) = self.iat_thunk_target(target) {
+                            add(Kind::CallIat, slot);
+                        } else if self.starts.contains(&target) {
+                            add(Kind::TailCall, target);
+                        }
                     }
                     _ => {}
                 }
@@ -243,7 +249,7 @@ impl CodeIndex<'_> {
                 let c = decoder.get_constant_offsets(&ins);
                 mask(at + c.displacement_offset(), c.displacement_size());
                 let Ok(target) = u32::try_from(ins.ip_rel_memory_address()) else { continue };
-                if ins.code() == Code::Call_rm64 {
+                if ins.code() == Code::Call_rm64 || ins.code() == Code::Jmp_rm64 {
                     let import = self.iat.contains(&target) && !self.guard.contains(&target);
                     add(if import { Kind::CallIat } else { Kind::IndirectUnknown }, target);
                 } else if ins.mnemonic() == Mnemonic::Lea {
@@ -262,6 +268,21 @@ impl CodeIndex<'_> {
             }
             hashes.push((r.begin, format!("{:x}", Sha256::digest(&masked))[..16].to_string()));
         }
+    }
+
+    fn iat_thunk_target(&self, rva: u32) -> Option<u32> {
+        if !self.is_code(rva) {
+            return None;
+        }
+        let b = self.pe.bytes(rva, 6);
+        if b.len() == 6 && b[0] == 0xFF && b[1] == 0x25 {
+            let disp = i32::from_le_bytes([b[2], b[3], b[4], b[5]]) as i64;
+            let slot = u32::try_from(rva as i64 + 6 + disp).ok()?;
+            if self.iat.contains(&slot) && !self.guard.contains(&slot) {
+                return Some(slot);
+            }
+        }
+        None
     }
 
     fn is_code(&self, rva: u32) -> bool {
@@ -483,5 +504,40 @@ mod tests {
         assert!(!s.capped && s.scanned == s.total);
         let cut = scan_strings(&pe, 1);
         assert!(cut.capped && cut.scanned < cut.total);
+    }
+
+    #[test]
+    fn jmp_rm64_iat_produces_call_iat_edge() {
+        // jmp qword ptr [rip + 0x2FA] at RVA 0x1000 -> IAT slot 0x1300
+        let mut body = vec![0x90u8; 0x20];
+        rel(&mut body, 0x00, &[0xFF, 0x25], 0x1300);
+        let pdata = Pdata {
+            functions: vec![Range { begin: 0x1000, end: 0x1006 }],
+            ..Default::default()
+        };
+        let r = scan(&body, &pdata, vec![], 0);
+        assert!(
+            r.edges.iter().any(|e| e.src == 0x1000 && e.kind == Kind::CallIat && e.dst == 0x1300 && e.site == 0x1000),
+            "expected CallIat edge for jmp [IAT], got {:?}",
+            r.edges
+        );
+    }
+
+    #[test]
+    fn call_to_leaf_iat_thunk_resolves_directly_to_call_iat() {
+        // Function at 0x1000 calls leaf thunk at 0x1040 (outside .pdata); 0x1040 has jmp qword ptr [rip + ...] -> IAT 0x1300
+        let mut body = vec![0x90u8; 0x80];
+        rel(&mut body, 0x00, &[0xE8], 0x1040);
+        rel(&mut body, 0x40, &[0xFF, 0x25], 0x1300);
+        let pdata = Pdata {
+            functions: vec![Range { begin: 0x1000, end: 0x1010 }],
+            ..Default::default()
+        };
+        let r = scan(&body, &pdata, vec![], 0);
+        assert!(
+            r.edges.iter().any(|e| e.src == 0x1000 && e.kind == Kind::CallIat && e.dst == 0x1300 && e.site == 0x1000),
+            "expected CallIat via 6-byte thunk, got {:?}",
+            r.edges
+        );
     }
 }

@@ -89,6 +89,21 @@ export async function compareWithObjdump(file, { objdump = findObjdump() } = {})
     const slice = ranges.filter((r) => r.begin >= from && r.end <= to);
     const text = disassemble(objdump, file, base + from, base + to);
     const inCode = (rva) => pe.sections.some((s) => s.executable && rva >= s.virtualAddress && rva < s.virtualAddress + s.virtualSize);
+    const rawPe = fs.readFileSync(file);
+    const rvaToOff = (rva) => {
+      const sec = pe.sections.find((s) => rva >= s.virtualAddress && rva < s.virtualAddress + (s.rawSize ?? s.virtualSize));
+      return sec && sec.rawOffset != null ? sec.rawOffset + (rva - sec.virtualAddress) : -1;
+    };
+    const thunkSlot = (rva) => {
+      if (!inCode(rva)) return null;
+      const off = rvaToOff(rva);
+      if (off < 0 || off + 6 > rawPe.length) return null;
+      if (rawPe[off] === 0xff && rawPe[off + 1] === 0x25) {
+        const slot = rva + 6 + rawPe.readInt32LE(off + 2);
+        if (iat.has(slot)) return slot;
+      }
+      return null;
+    };
     for (const [, at, op, rest] of text.matchAll(/^\s*([0-9a-f]+):\s+(?:rex\.\w+ |bnd |notrack )*(call|jmp)q?\s+(.*)$/gm)) {
       const site = Number.parseInt(at, 16) - base;
       const range = owner(site);
@@ -96,12 +111,14 @@ export async function compareWithObjdump(file, { objdump = findObjdump() } = {})
       const memory = /\(%rip\)\s+#\s+(?:0x)?([0-9a-f]+)/.exec(rest);
       const direct = /^(?:0x)?([0-9a-f]+)\b/.exec(rest);
       const add = (kind, dst) => truth[kind].add(`${range.parent}:${dst}`);
-      if (memory && op === "call") {
+      if (memory && (op === "call" || op === "jmp")) {
         const slot = Number.parseInt(memory[1], 16) - base;
         add(iat.has(slot) ? "call_iat" : "indirect_unknown", slot);
       } else if (direct && !rest.includes("(")) {
         const target = Number.parseInt(direct[1], 16) - base;
-        if (op === "call" && starts.has(target)) add("call_direct", target);
+        const slot = thunkSlot(target);
+        if (slot !== null && (op === "call" || target !== range.parent)) add("call_iat", slot);
+        else if (op === "call" && starts.has(target)) add("call_direct", target);
         else if (op === "call" && !owner(target) && inCode(target)) add("leaf_candidate", target);
         else if (op === "jmp" && starts.has(target) && target !== range.parent) add("tail_call", target);
       }

@@ -13,10 +13,25 @@ export const CLEAN_ROOM_ALLOWED_TOOLS = new Set([
   "add_claim",
 ]);
 const CLEAN_ROOM_EVIDENCE_KINDS = new Set(["web", "ocr", "manual", "annotation", "observation", "screenshot", "note"]);
-export const isEvidenceAllowedInCleanRoom = (entry) => CLEAN_ROOM_EVIDENCE_KINDS.has(entry?.kind ?? "note");
+export const isEvidenceAllowedInCleanRoom = (entry) => CLEAN_ROOM_EVIDENCE_KINDS.has(entry?.kind ?? entry?.type ?? "note");
 
 const FALLBACK_ORDER = ["claude", "opencode", "codex", "gemini"];
 const DEFAULT_ARGS = { claude: ["-p"], opencode: ["run"], codex: ["exec", "-"], gemini: ["-p", ""] };
+const SAFE_MODEL = /^[A-Za-z0-9._:/-]+$/;
+
+export function buildRebuildCliArgs(provider, model = "", shell = false) {
+  const cleanModel = String(model || "").trim();
+  if (cleanModel && !SAFE_MODEL.test(cleanModel)) throw new Error("Geçersiz CLI model adı.");
+  const m = cleanModel ? ["--model", cleanModel] : [];
+  const base = {
+    claude: ["-p", ...m],
+    opencode: ["run", ...m],
+    codex: ["exec", ...m, "-"],
+    gemini: ["-p", "", ...m],
+  }[provider] ?? (DEFAULT_ARGS[provider] || []);
+  // cmd.exe boş argümanları düşürür (`gemini -p ""` için tırnaklı koruma).
+  return shell ? base.map((a) => (a === "" ? '""' : a)) : base;
+}
 const MAX_ARTIFACTS = 15;
 const MAX_ARTIFACT_CHARS = 1200;
 const MAX_EVIDENCE_CHARS = 1000;
@@ -201,6 +216,7 @@ export async function runRebuildWithCli({
   let command;
   let args;
   let provider;
+  let shell = false;
 
   if (settings._testRebuildScript) {
     provider = "test";
@@ -215,11 +231,12 @@ export async function runRebuildWithCli({
     }
     provider = resolved.provider;
     command = resolved.binary;
-    args = resolved.args;
+    shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
+    const modelForProvider = resolved.provider === settings.cliProvider ? (settings.cliModel || "") : "";
+    args = buildRebuildCliArgs(provider, modelForProvider, shell);
   }
 
   const prompt = buildBuilderPrompt({ outputDir, specPath, targetStack, analysisMode, userGoal });
-  const shell = !settings._testRebuildScript && process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
 
   let child;
   try {
