@@ -191,6 +191,7 @@ export async function runRebuildWithCli({
   targetStack = "electron",
   analysisMode = "clean-room",
   signal = null,
+  env = null,
   onLog = () => {},
 } = {}) {
   if (!outputDir) throw new Error("outputDir gerekli.");
@@ -227,6 +228,7 @@ export async function runRebuildWithCli({
       windowsHide: true,
       shell,
       stdio: ["pipe", "pipe", "pipe"],
+      ...(env ? { env } : {}),
     });
   } catch (err) {
     throw new Error(`CLI başlatılamadı (${provider}): ${err.message}`);

@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -12,6 +13,7 @@ import {
   saveTraceArchive,
   loadTraceArchive,
   DynamicObservationStore,
+  openDynamicStoreSafe,
 } from "../../backend/dynamicStore.js";
 import {
   MAX_D1_FUNCTIONS,
@@ -246,4 +248,57 @@ test("3D opt-in crash report has zero target data leaks", async (t) => {
   assert.equal(written.written, true);
   const disk = await fs.readFile(written.path, "utf8");
   for (const s of secrets) assert.ok(!disk.includes(s), `leaked on disk: ${s}`);
+});
+
+test("P1-15: finalizePackagedIntegrity hashes rea-core.exe AFTER code signing", async (t) => {
+  const { finalizePackagedIntegrity, sha256Of } = await import("../package-app.mjs");
+  const dir = await tempDir(t);
+  const appDir = path.join(dir, "app");
+  await fs.mkdir(path.join(appDir, "resources", "app", "electron"), { recursive: true });
+  const exePath = path.join(appDir, "Decompile Studio.exe");
+  const coreSrc = path.join(dir, "rea-core-src.exe");
+  await fs.writeFile(exePath, Buffer.from("MZ-APP-EXE"));
+  await fs.writeFile(coreSrc, Buffer.from("MZ-CORE-EXE"));
+  await fs.writeFile(path.join(appDir, "resources", "app", "package.json"), '{"version":"2.0.0"}');
+  await fs.writeFile(path.join(appDir, "resources", "app", "electron", "main.js"), "// main");
+
+  const { manifest, packagedCore, coreHash } = finalizePackagedIntegrity({
+    appDir,
+    exePath,
+    coreSrcPath: coreSrc,
+    appVersion: "2.0.0",
+    signed: true,
+    signFn: (bin) => {
+      // Gerçek signtool gibi dosya sonuna imza baytları ekler
+      const cur = fsSync.readFileSync(bin);
+      fsSync.writeFileSync(bin, Buffer.concat([cur, Buffer.from("-AUTHENTICODE-SIG")]));
+    },
+  });
+
+  const postSignHash = sha256Of(packagedCore);
+  assert.equal(coreHash, postSignHash);
+  assert.notEqual(coreHash, sha256Of(coreSrc));
+  const shaFile = await fs.readFile(path.join(appDir, "resources", "bin", "rea-core.sha256"), "utf8");
+  assert.equal(shaFile.trim(), `${postSignHash}  rea-core.exe`);
+  const coreEntry = manifest.files.find((f) => f.name === "resources/bin/rea-core.exe");
+  assert.equal(coreEntry.sha256, postSignHash);
+  assert.equal(coreEntry.size, (await fs.stat(packagedCore)).size);
+  assert.ok(manifest.files.some((f) => f.name === "resources/app/electron/main.js"));
+});
+
+test("P1-14: openDynamicStoreSafe closes handle, renames corrupt observations.db and recreates cleanly on Windows", async (t) => {
+  const dir = await tempDir(t);
+  const dbPath = path.join(dir, "observations.db");
+  await fs.writeFile(dbPath, Buffer.from("THIS IS CORRUPT NOT SQLITE DATA\n"));
+  const warnings = [];
+  const store = openDynamicStoreSafe(dbPath, { warn: (m) => warnings.push(m) });
+  try {
+    store.recordRun({ runId: "r-ok", moduleFingerprint: "fp-1", level: "D0" });
+    assert.equal(store.listRuns("fp-1").length, 1);
+  } finally {
+    store.close();
+  }
+  const files = await fs.readdir(dir);
+  assert.ok(files.some((f) => f.startsWith("observations.db.corrupt.")), `expected .corrupt backup, got ${files}`);
+  assert.equal(warnings.length, 1);
 });

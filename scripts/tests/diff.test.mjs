@@ -1,7 +1,7 @@
 // scripts/tests/diff.test.mjs — Binary Diff motoru ve kütüphane eşleme doğrulaması
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -144,8 +144,10 @@ async function withStores(run) {
 function assertCoreStatuses(report) {
   assert.equal(report.ok, true);
   assert.equal(report.summary.exact, 1);
-  assert.equal(report.summary.moved, 1);
+  assert.equal(report.summary.moved, 3);
   assert.equal(report.summary.changed, 2);
+  assert.equal(report.summary.added, 1);
+  assert.equal(report.summary.removed, 1);
   assert.equal(report.summary.ambiguousHashes, 1);
 
   const moved = findItem(report, "old", 0x2000);
@@ -200,12 +202,137 @@ test("diffStores: classifies exact, moved, changed, added, removed and callerDel
     const duplicates = report.items.filter(
       (i) => [0x7000, 0x7100].includes(i.oldRva) || [0x7800, 0x7900].includes(i.newRva),
     );
-    assert.ok(duplicates.length > 0);
+    assert.equal(duplicates.length, 2);
     for (const item of duplicates) {
-      assert.notEqual(item.method, "body_hash");
-      assert.ok(!["exact", "moved"].includes(item.status));
+      assert.equal(item.method, "body_hash_bucket");
+      assert.equal(item.ambiguous, true);
+      assert.equal(item.status, "moved");
     }
   });
+});
+
+test("P0-4: self-diff with duplicate body_hash produces zero added/removed (JS & rea-core)", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ds-self-diff-"));
+  try {
+    const dbPath = path.join(dir, "same.db");
+    const seeded = seed(dbPath, OLD_FIXTURE);
+    const jsReport = await diffStores({
+      oldStore: seeded.store, newStore: seeded.store, oldModuleId: seeded.id, newModuleId: seeded.id, limit: 1000,
+    });
+    assert.equal(jsReport.summary.added, 0);
+    assert.equal(jsReport.summary.removed, 0);
+    assert.equal(jsReport.summary.changed, 0);
+    assert.equal(jsReport.summary.moved, 0);
+    assert.equal(jsReport.summary.exact, OLD_FIXTURE.functions.length);
+    seeded.store.close();
+
+    const diskReport = await compareBinaryIndexes({
+      oldDb: dbPath, newDb: dbPath, oldModuleId: seeded.id, newModuleId: seeded.id, limit: 1000,
+    });
+    assert.equal(diskReport.summary.added, 0);
+    assert.equal(diskReport.summary.removed, 0);
+    assert.equal(diskReport.summary.changed, 0);
+    assert.equal(diskReport.summary.moved, 0);
+    assert.equal(diskReport.summary.exact, OLD_FIXTURE.functions.length);
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* ignore */ }
+  }
+});
+
+test("P0-3: diff rejects plain-text and foreign SQLite .db files without modifying a single byte", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ds-diff-safe-"));
+  try {
+    const validDb = path.join(dir, "valid.db");
+    const seeded = seed(validDb, OLD_FIXTURE);
+    seeded.store.close();
+
+    const plainDb = path.join(dir, "customer.db");
+    const plainContent = Buffer.from("NOT A SQLITE DATABASE — MUST NOT BE DELETED\n", "utf8");
+    writeFileSync(plainDb, plainContent);
+
+    const foreignDb = path.join(dir, "foreign.db");
+    const fdb = new DatabaseSync(foreignDb);
+    fdb.exec("CREATE TABLE secrets(id INTEGER PRIMARY KEY, note TEXT); INSERT INTO secrets VALUES(1, 'keep');");
+    fdb.close();
+    const foreignBefore = readFileSync(foreignDb);
+
+    await assert.rejects(() => compareBinaryIndexes({ oldDb: plainDb, newDb: validDb }), /SQLite/);
+    assert.deepEqual(readFileSync(plainDb), plainContent, "plain-text .db bytes must stay intact");
+
+    await assert.rejects(() => compareBinaryIndexes({ oldDb: foreignDb, newDb: validDb }), /Decompile Studio indeksi değil/);
+    assert.deepEqual(readFileSync(foreignDb), foreignBefore, "foreign SQLite .db bytes must stay intact");
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* ignore */ }
+  }
+});
+
+test("P0-4 regressions: duplicate-hash same-RVA stays ambiguous (no false note relocation) and named duplicates match by symbol", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ds-dup-regress-"));
+  try {
+    const oldDb = path.join(dir, "old.db");
+    const newDb = path.join(dir, "new.db");
+    const s1 = seed(oldDb, {
+      label: "gdi-v1",
+      functions: [
+        { rva: 0x20, endRva: 0x30, size: 16, name: "sub_20", nameSource: "auto" },
+        { rva: 0x30, endRva: 0x40, size: 16, name: "sub_30", nameSource: "auto" },
+        { rva: 0x100, endRva: 0x110, size: 16, name: "GdipDrawEllipseI", nameSource: "export" },
+        { rva: 0x200, endRva: 0x210, size: 16, name: "GdipDrawRectangleI", nameSource: "export" },
+      ],
+      hashes: [
+        [0x20, "dup-anon"],
+        [0x30, "dup-anon"],
+        [0x100, "dup-named"],
+        [0x200, "dup-named"],
+      ],
+      strings: [],
+      edges: [],
+    });
+    const s2 = seed(newDb, {
+      label: "gdi-v2",
+      functions: [
+        { rva: 0x20, endRva: 0x30, size: 16, name: "sub_20", nameSource: "auto" },
+        { rva: 0x40, endRva: 0x50, size: 16, name: "sub_40", nameSource: "auto" },
+        { rva: 0x100, endRva: 0x110, size: 16, name: "GdipDrawRectangleI", nameSource: "export" },
+        { rva: 0x200, endRva: 0x210, size: 16, name: "GdipDrawEllipseI", nameSource: "export" },
+      ],
+      hashes: [
+        [0x20, "dup-anon"],
+        [0x40, "dup-anon"],
+        [0x100, "dup-named"],
+        [0x200, "dup-named"],
+      ],
+      strings: [],
+      edges: [],
+    });
+    const jsRep = await diffStores({ oldStore: s1.store, newStore: s2.store, oldModuleId: s1.id, newModuleId: s2.id, limit: 100 });
+    s1.store.close();
+    s2.store.close();
+    const coreRep = await compareBinaryIndexes({ oldDb, newDb, oldModuleId: s1.id, newModuleId: s2.id, limit: 100 });
+
+    for (const report of [jsRep, coreRep]) {
+      const ellipse = findItem(report, "old", 0x100);
+      const rect = findItem(report, "old", 0x200);
+      assert.equal(ellipse?.newName, "GdipDrawEllipseI", `${report.engine}: GdipDrawEllipseI must match itself`);
+      assert.equal(rect?.newName, "GdipDrawRectangleI", `${report.engine}: GdipDrawRectangleI must match itself`);
+      assert.equal(ellipse?.method, "symbol_name");
+      assert.equal(rect?.method, "symbol_name");
+
+      const dupSameRva = findItem(report, "old", 0x20);
+      assert.equal(dupSameRva?.status, "exact");
+      assert.equal(dupSameRva?.ambiguous, true, `${report.engine}: duplicate-hash same-RVA must stay ambiguous`);
+
+      // Not taşıma: 0x30'daki not yanlışlıkla 0x20'ye taşınmamalı
+      const adb = new DatabaseSync(":memory:");
+      const annotations = new AnnotationStore(adb);
+      annotations.set({ fingerprint: "fp-gdi-1", rva: 0x30, bodyHash: "dup-anon", kind: "note", value: "must not move to 0x20", author: "user" });
+      const rel = await relocateDiffAnnotations({ annotations, oldFingerprint: "fp-gdi-1", newFingerprint: "fp-gdi-2", diffReport: report });
+      assert.equal(rel.moved, 0, `${report.engine}: ambiguous duplicate hash must not relocate note`);
+      adb.close();
+    }
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* ignore */ }
+  }
 });
 
 test("compareBinaryIndexes: compares real SQLite files using rea-core or js fallback", async () => {
@@ -238,7 +365,7 @@ test("compareBinaryIndexes: compares real SQLite files using rea-core or js fall
       /bulunamadı/,
     );
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* ignore */ }
   }
 });
 

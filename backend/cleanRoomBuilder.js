@@ -198,7 +198,7 @@ export async function runCleanRoomRebuild({
 
   const metaDir = path.join(dir, ".cleanroom");
   const auditPath = path.join(metaDir, "cleanroom-audit.json");
-  if (fs.existsSync(dir) && fs.readdirSync(dir).length && !fs.existsSync(auditPath)) {
+  if (fs.existsSync(dir) && fs.readdirSync(dir).length && !fs.existsSync(metaDir)) {
     throw new Error("Clean room: buildDir must be empty or a previous clean-room directory");
   }
   fs.mkdirSync(metaDir, { recursive: true });
@@ -233,19 +233,23 @@ export async function runCleanRoomRebuild({
     return fs.readFileSync(resolved, "utf8");
   };
 
-  if (typeof builderRunner === "function") {
+  const isCustomRunner = typeof builderRunner === "function";
+  if (isCustomRunner) {
     const run = await builderRunner({
       buildDir: dir, specPath, irPath, goldenPath, env: sanitizedEnv, readAllowedPath, onLog: emitLog, signal,
     });
     for (const line of run?.log ?? []) emitLog(line);
   } else {
     await runRebuildWithCli({
-      settings, outputDir: dir, specPath, userGoal, targetStack, analysisMode: "clean-room", signal, onLog: emitLog,
+      settings, outputDir: dir, specPath, userGoal, targetStack, analysisMode: "clean-room",
+      signal, env: sanitizedEnv, onLog: emitLog,
     });
   }
 
   const specGaps = extractSpecGaps(logs);
   const barrier = verifyTaintBarrier({ buildDir: dir, forbiddenRoots: roots, auditEntries });
+  const accessMeasurement = isCustomRunner ? "instrumented_runner" : "unmeasured_cli";
+  const measuredTargetAccessCount = isCustomRunner ? barrier.targetAccessCount : null;
   const matrix = (candidateExecutor || candidateAdapter)
     ? await runConformanceSuite({ specIr, goldenVectors, candidateExecutor, candidateAdapter, signal })
     : null;
@@ -254,7 +258,8 @@ export async function runCleanRoomRebuild({
     recordedAt: new Date().toISOString(),
     buildDir: dir,
     clean: barrier.clean,
-    targetAccessCount: barrier.targetAccessCount,
+    accessMeasurement,
+    targetAccessCount: measuredTargetAccessCount,
     blockedAttempts: barrier.blockedAttempts,
     sanitizedInputCount: sanitizedGolden.length,
     specGaps,
@@ -270,7 +275,12 @@ export async function runCleanRoomRebuild({
     irPath,
     goldenPath,
     auditPath,
-    audit: { ...barrier, sanitizedInputCount: sanitizedGolden.length },
+    audit: {
+      ...barrier,
+      accessMeasurement,
+      targetAccessCount: measuredTargetAccessCount,
+      sanitizedInputCount: sanitizedGolden.length,
+    },
     inputAudit,
     specGaps,
     matrix,

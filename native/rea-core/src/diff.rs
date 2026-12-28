@@ -42,6 +42,7 @@ struct Match {
     status: &'static str,
     method: Option<&'static str>,
     confidence: f64,
+    ambiguous: bool,
 }
 
 fn err(e: rusqlite::Error) -> String {
@@ -205,34 +206,106 @@ pub fn run(o: &Options) -> Result<String, String> {
     let (mut used_old, mut used_new) = (vec![false; old.len()], vec![false; new.len()]);
     let mut matches = Vec::new();
     let mut ambiguous = HashSet::new();
-
-    type Stage = (fn(&Func) -> Option<&str>, &'static str, f64);
-    let stages: [Stage; 2] = [
-        (|f| Some(f.hash.as_str()).filter(|h| !h.is_empty()), "body_hash", 1.0),
-        (|f| Some(f.name.as_str()).filter(|_| f.meaningful), "symbol_name", 0.95),
-    ];
-    for (key, method, confidence) in stages {
-        let left = unique(old, &used_old, key);
-        let right = unique(new, &used_new, key);
-        if method == "body_hash" {
-            ambiguous.extend(left.iter().chain(&right).filter(|(_, v)| v.is_none()).map(|(k, _)| *k));
-        }
-        for (i, f) in old.iter().enumerate() {
-            let Some(k) = key(f) else { continue };
-            if let (false, Some(Some(_)), Some(&Some(j))) = (used_old[i], left.get(k), right.get(k)) {
-                let same = !f.hash.is_empty() && f.hash == new[j].hash;
-                let status = if !same { "changed" } else if f.rva == new[j].rva { "exact" } else { "moved" };
-                (used_old[i], used_new[j]) = (true, true);
-                matches.push(Match { old: Some(i), new: Some(j), status, method: Some(method), confidence });
+    for side in [old, new] {
+        let mut seen = HashSet::new();
+        for f in side.iter().filter(|f| !f.hash.is_empty()) {
+            if !seen.insert(f.hash.as_str()) {
+                ambiguous.insert(f.hash.as_str());
             }
         }
     }
+
+    // Aşama 1: global olarak tekil body_hash (her iki tarafta tam 1 kez geçenler).
+    let hash_key: fn(&Func) -> Option<&str> = |f| Some(f.hash.as_str()).filter(|h| !h.is_empty());
+    let left_h = unique(old, &used_old, hash_key);
+    let right_h = unique(new, &used_new, hash_key);
+    for (i, f) in old.iter().enumerate() {
+        let Some(k) = hash_key(f) else { continue };
+        if let (false, Some(Some(_)), Some(&Some(j))) = (used_old[i], left_h.get(k), right_h.get(k)) {
+            let status = if f.rva == new[j].rva { "exact" } else { "moved" };
+            (used_old[i], used_new[j]) = (true, true);
+            matches.push(Match { old: Some(i), new: Some(j), status, method: Some("body_hash"), confidence: 1.0, ambiguous: false });
+        }
+    }
+
+    // Aşama 2: tekil anlamlı sembol adı (yinelenen gövdeli adlandırılmış fonksiyonları RVA sırasından önce doğru eşler).
+    let name_key: fn(&Func) -> Option<&str> = |f| Some(f.name.as_str()).filter(|_| f.meaningful);
+    let left_n = unique(old, &used_old, name_key);
+    let right_n = unique(new, &used_new, name_key);
+    for (i, f) in old.iter().enumerate() {
+        let Some(k) = name_key(f) else { continue };
+        if let (false, Some(Some(_)), Some(&Some(j))) = (used_old[i], left_n.get(k), right_n.get(k)) {
+            let same = !f.hash.is_empty() && f.hash == new[j].hash;
+            let status = if !same { "changed" } else if f.rva == new[j].rva { "exact" } else { "moved" };
+            (used_old[i], used_new[j]) = (true, true);
+            matches.push(Match { old: Some(i), new: Some(j), status, method: Some("symbol_name"), confidence: 0.95, ambiguous: false });
+        }
+    }
+
+    // Aşama 0a: kalan yinelenen body_hash'lerde aynı RVA eşlemesi (ambiguous: true → not taşımasına girmez).
+    let mut by_hash_rva: HashMap<(&str, i64), usize> = HashMap::new();
+    for (j, f) in new.iter().enumerate() {
+        if !used_new[j] && !f.hash.is_empty() {
+            by_hash_rva.entry((f.hash.as_str(), f.rva)).or_insert(j);
+        }
+    }
+    for (i, f) in old.iter().enumerate() {
+        if used_old[i] || f.hash.is_empty() {
+            continue;
+        }
+        if let Some(&j) = by_hash_rva.get(&(f.hash.as_str(), f.rva)) {
+            if !used_new[j] {
+                let is_amb = ambiguous.contains(f.hash.as_str());
+                (used_old[i], used_new[j]) = (true, true);
+                matches.push(Match {
+                    old: Some(i),
+                    new: Some(j),
+                    status: "exact",
+                    method: Some(if is_amb { "body_hash_rva" } else { "body_hash" }),
+                    confidence: if is_amb { 0.85 } else { 1.0 },
+                    ambiguous: is_amb,
+                });
+            }
+        }
+    }
+
+    // Aşama 0b: kalan eşit adetli yinelenen body_hash gruplarında RVA sırasıyla eşleme (ambiguous: true).
+    let mut buckets: std::collections::BTreeMap<&str, (Vec<usize>, Vec<usize>)> = std::collections::BTreeMap::new();
+    for (i, f) in old.iter().enumerate() {
+        if !used_old[i] && !f.hash.is_empty() {
+            buckets.entry(f.hash.as_str()).or_default().0.push(i);
+        }
+    }
+    for (j, f) in new.iter().enumerate() {
+        if !used_new[j] && !f.hash.is_empty() {
+            buckets.entry(f.hash.as_str()).or_default().1.push(j);
+        }
+    }
+    for (hash, (olds, news)) in buckets {
+        if olds.is_empty() || olds.len() != news.len() {
+            continue;
+        }
+        let is_amb = olds.len() > 1 || ambiguous.contains(hash);
+        for (&i, &j) in olds.iter().zip(news.iter()) {
+            (used_old[i], used_new[j]) = (true, true);
+            let status = if old[i].rva == new[j].rva { "exact" } else { "moved" };
+            matches.push(Match {
+                old: Some(i),
+                new: Some(j),
+                status,
+                method: Some(if is_amb { "body_hash_bucket" } else { "body_hash" }),
+                confidence: if is_amb { 0.65 } else { 1.0 },
+                ambiguous: is_amb,
+            });
+        }
+    }
+
     for (i, j, score) in structural(old, new, &used_old, &used_new, &matches) {
         (used_old[i], used_new[j]) = (true, true);
-        matches.push(Match { old: Some(i), new: Some(j), status: "changed", method: Some("structural"), confidence: score });
+        matches.push(Match { old: Some(i), new: Some(j), status: "changed", method: Some("structural"), confidence: score, ambiguous: false });
     }
-    matches.extend((0..old.len()).filter(|&i| !used_old[i]).map(|i| Match { old: Some(i), new: None, status: "removed", method: None, confidence: 0.0 }));
-    matches.extend((0..new.len()).filter(|&j| !used_new[j]).map(|j| Match { old: None, new: Some(j), status: "added", method: None, confidence: 0.0 }));
+    matches.extend((0..old.len()).filter(|&i| !used_old[i]).map(|i| Match { old: Some(i), new: None, status: "removed", method: None, confidence: 0.0, ambiguous: false }));
+    matches.extend((0..new.len()).filter(|&j| !used_new[j]).map(|j| Match { old: None, new: Some(j), status: "added", method: None, confidence: 0.0, ambiguous: false }));
 
     let order = ["changed", "added", "removed", "moved", "exact"];
     matches.sort_by_key(|m| (order.iter().position(|s| *s == m.status), m.old.map(|i| old[i].rva), m.new.map(|j| new[j].rva)));
@@ -241,7 +314,7 @@ pub fn run(o: &Options) -> Result<String, String> {
         let (x, y) = (m.old.map(|i| &old[i]), m.new.map(|j| &new[j]));
         let any = y.or(x);
         json!({
-            "status": m.status, "method": m.method, "confidence": m.confidence,
+            "status": m.status, "method": m.method, "confidence": m.confidence, "ambiguous": m.ambiguous,
             "oldRva": x.map(|f| f.rva), "newRva": y.map(|f| f.rva),
             "oldName": x.map(|f| &f.name), "newName": y.map(|f| &f.name),
             "oldSize": x.map(|f| f.size), "newSize": y.map(|f| f.size),
@@ -297,11 +370,54 @@ mod tests {
     }
 
     #[test]
-    fn counts_ambiguous_hashes() {
+    fn counts_ambiguous_hashes_and_self_diff_is_zero_delta() {
         let data = [func(16, "sub_a", "dup"), func(64, "sub_b", "dup")].concat();
         let out = diff("amb", &data, &data);
         assert_eq!(out["summary"]["ambiguousHashes"], 1);
-        assert_eq!(out["summary"]["exact"], 0);
+        assert_eq!(out["summary"]["exact"], 2);
+        assert_eq!(out["summary"]["added"], 0);
+        assert_eq!(out["summary"]["removed"], 0);
+        for item in out["items"].as_array().expect("items") {
+            assert_eq!(item["ambiguous"], true);
+            assert_eq!(item["method"], "body_hash_rva");
+        }
+    }
+
+    #[test]
+    fn named_duplicate_hashes_match_by_symbol_not_rva_order() {
+        let old = [func(16, "GdipDrawEllipseI", "dup"), func(64, "GdipDrawRectangleI", "dup")].concat();
+        let new = [func(16, "GdipDrawRectangleI", "dup"), func(64, "GdipDrawEllipseI", "dup")].concat();
+        let out = diff("named_dup", &old, &new);
+        assert_eq!(out["summary"]["moved"], 2);
+        for item in out["items"].as_array().expect("items") {
+            assert_eq!(item["oldName"], item["newName"]);
+            assert_eq!(item["method"], "symbol_name");
+            assert_eq!(item["ambiguous"], false);
+        }
+    }
+
+    #[test]
+    fn equal_cardinality_duplicate_bucket_pairs_moved() {
+        let old = [func(16, "sub_a", "dup"), func(64, "sub_b", "dup")].concat();
+        let new = [func(128, "sub_c", "dup"), func(256, "sub_d", "dup")].concat();
+        let out = diff("dup_bucket", &old, &new);
+        assert_eq!(out["summary"]["moved"], 2);
+        assert_eq!(out["summary"]["added"], 0);
+        assert_eq!(out["summary"]["removed"], 0);
+        assert_eq!(out["summary"]["ambiguousHashes"], 1);
+        for item in out["items"].as_array().expect("items") {
+            assert_eq!(item["method"], "body_hash_bucket");
+            assert_eq!(item["ambiguous"], true);
+        }
+    }
+
+    #[test]
+    fn unequal_duplicate_bucket_not_forced() {
+        let old = func(16, "sub_a", "dup");
+        let new = [func(128, "sub_c", "dup"), func(256, "sub_d", "dup")].concat();
+        let out = diff("dup_unequal", &old, &new);
+        assert_eq!(out["summary"]["removed"], 1);
+        assert_eq!(out["summary"]["added"], 2);
     }
 
     #[test]

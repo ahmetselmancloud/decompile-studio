@@ -1,7 +1,27 @@
 // binaryDiff.js — iki ikili indeks arasında fonksiyon ve satır düzeyinde fark analizi
 import { existsSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { isReaCoreAvailable, diffIndexes } from "./reaCoreBridge.js";
 import { BinaryIndexStore } from "./binaryIndexStore.js";
+
+const REQUIRED_INDEX_TABLES = ["modules", "functions", "edges", "edges_in", "strings"];
+
+export function validateIndexDbReadOnly(dbPath) {
+  let db;
+  let tables;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const rows = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all();
+    tables = new Set(rows.map((row) => row.name));
+  } catch (cause) {
+    throw new Error(`Geçerli bir SQLite indeks veritabanı değil: ${dbPath}`, { cause });
+  } finally {
+    try { db?.close(); } catch { /* ignore */ }
+  }
+  if (!REQUIRED_INDEX_TABLES.every((name) => tables.has(name))) {
+    throw new Error(`Bu SQLite dosyası Decompile Studio indeksi değil (gerekli tablolar eksik): ${dbPath}`);
+  }
+}
 
 const PAGE_SIZE = 1000;
 const MIN_SCORE = 0.55;
@@ -140,8 +160,8 @@ export async function diffStores({ oldStore, newStore, oldModuleId = null, newMo
   const usedOld = new Set();
   const usedNew = new Set();
   const all = [];
-  const item = (status, method, confidence, o, n) => ({
-    status, method, confidence,
+  const item = (status, method, confidence, o, n, ambiguous = false) => ({
+    status, method, confidence, ambiguous: Boolean(ambiguous),
     oldRva: o?.rva ?? null, newRva: n?.rva ?? null,
     oldName: o ? o.name || o.indexName || null : null,
     newName: n ? n.name || n.indexName || null : null,
@@ -149,13 +169,13 @@ export async function diffStores({ oldStore, newStore, oldModuleId = null, newMo
     bodyHash: n?.bodyHash ?? o?.bodyHash ?? null,
     lib: n?.lib ?? o?.lib ?? null,
   });
-  const pair = (o, n, method, confidence) => {
+  const pair = (o, n, method, confidence, ambiguous = false) => {
     if (usedOld.has(o) || usedNew.has(n)) return;
     usedOld.add(o);
     usedNew.add(n);
     const identical = o.bodyHash && o.bodyHash === n.bodyHash;
     const status = identical ? (o.rva === n.rva ? "exact" : "moved") : "changed";
-    all.push(item(status, method, Math.round(confidence * 1000) / 1000, o, n));
+    all.push(item(status, method, Math.round(confidence * 1000) / 1000, o, n, ambiguous));
   };
   const oldLeft = () => oldSide.functions.filter((f) => !usedOld.has(f));
   const newLeft = () => newSide.functions.filter((f) => !usedNew.has(f));
@@ -163,17 +183,53 @@ export async function diffStores({ oldStore, newStore, oldModuleId = null, newMo
     const newGroups = groupBy(newLeft(), keyOf);
     for (const [key, olds] of groupBy(oldLeft(), keyOf)) {
       const news = newGroups.get(key);
-      if (olds.length === 1 && news?.length === 1) pair(olds[0], news[0], method, confidence);
+      if (olds.length === 1 && news?.length === 1) pair(olds[0], news[0], method, confidence, false);
     }
   };
 
   const oldHashes = groupBy(oldSide.functions, (f) => f.bodyHash);
   const newHashes = groupBy(newSide.functions, (f) => f.bodyHash);
-  const ambiguousHashes = [...new Set([...oldHashes.keys(), ...newHashes.keys()])]
-    .filter((h) => oldHashes.get(h)?.length > 1 || newHashes.get(h)?.length > 1).length;
+  const ambiguousHashSet = new Set(
+    [...new Set([...oldHashes.keys(), ...newHashes.keys()])]
+      .filter((h) => oldHashes.get(h)?.length > 1 || newHashes.get(h)?.length > 1),
+  );
+  const ambiguousHashes = ambiguousHashSet.size;
 
+  // Aşama 1: global tekil bodyHash.
   matchUnique((f) => f.bodyHash, "body_hash", 1);
+
+  // Aşama 2: tekil anlamlı sembol adı (yinelenen gövdeli adlandırılmış fonksiyonları RVA sırasından önce eşler).
   matchUnique(meaningfulName, "symbol_name", 0.95);
+
+  // Aşama 0a: kalan yinelenen bodyHash'lerde aynı RVA eşlemesi (ambiguous: true → not taşımasına girmez).
+  const exactKey = (f) => `${f.bodyHash}\0${f.rva}`;
+  const exactNew = new Map();
+  for (const fn of newLeft()) {
+    if (fn.bodyHash && !exactNew.has(exactKey(fn))) exactNew.set(exactKey(fn), fn);
+  }
+  for (const o of oldLeft()) {
+    if (!o.bodyHash) continue;
+    const n = exactNew.get(exactKey(o));
+    if (n && !usedNew.has(n)) {
+      const isAmb = ambiguousHashSet.has(o.bodyHash);
+      pair(o, n, isAmb ? "body_hash_rva" : "body_hash", isAmb ? 0.85 : 1, isAmb);
+    }
+  }
+
+  // Aşama 0b: kalan eşit adetli yinelenen bodyHash grupları (RVA sırasıyla, belirsiz etiketli).
+  const oldBuckets = groupBy(oldLeft(), (f) => f.bodyHash);
+  const newBuckets = groupBy(newLeft(), (f) => f.bodyHash);
+  const byRva = (a, b) => a.rva - b.rva;
+  for (const [hash, olds] of oldBuckets) {
+    const news = newBuckets.get(hash);
+    if (!hash || !news || olds.length !== news.length) continue;
+    const isAmb = olds.length > 1 || ambiguousHashSet.has(hash);
+    const sortedOld = [...olds].sort(byRva);
+    const sortedNew = [...news].sort(byRva);
+    for (let k = 0; k < sortedOld.length; k++) {
+      pair(sortedOld[k], sortedNew[k], isAmb ? "body_hash_bucket" : "body_hash", isAmb ? 0.65 : 1, isAmb);
+    }
+  }
   await matchStructural(oldStore, newStore, oldSide, newSide, oldLeft(), newLeft(), pair, signal);
   for (const fn of oldLeft()) all.push(item("removed", null, 0, fn, null));
   for (const fn of newLeft()) all.push(item("added", null, 0, null, fn));
@@ -207,6 +263,9 @@ export async function compareBinaryIndexes({ oldDb, newDb, oldModuleId = null, n
     }
   }
   const onDisk = [oldDb, newDb].every((db) => typeof db === "string" && db !== ":memory:");
+  for (const db of [oldDb, newDb]) {
+    if (typeof db === "string" && db !== ":memory:") validateIndexDbReadOnly(db);
+  }
   if (onDisk && (await isReaCoreAvailable())) {
     try {
       const result = await diffIndexes({ oldDb, newDb, oldModule: oldModuleId, newModule: newModuleId, limit, signal });
@@ -218,8 +277,8 @@ export async function compareBinaryIndexes({ oldDb, newDb, oldModuleId = null, n
   let oldStore;
   let newStore;
   try {
-    oldStore = new BinaryIndexStore({ dbPath: oldDb });
-    newStore = new BinaryIndexStore({ dbPath: newDb });
+    oldStore = new BinaryIndexStore({ dbPath: oldDb, readOnly: oldDb !== ":memory:" });
+    newStore = new BinaryIndexStore({ dbPath: newDb, readOnly: newDb !== ":memory:" });
     return await diffStores({ oldStore, newStore, oldModuleId, newModuleId, limit, signal });
   } finally {
     try { await oldStore?.close?.(); } finally { await newStore?.close?.(); }
@@ -231,8 +290,8 @@ export async function relocateDiffAnnotations({ annotations, oldFingerprint, new
   const records = await annotations.list(oldFingerprint);
   const byHash = new Map();
   const duplicates = new Set();
-  for (const { method, oldRva, newRva, bodyHash } of diffReport?.items ?? []) {
-    if (method !== "body_hash" || oldRva == null || newRva == null || !bodyHash) continue;
+  for (const { method, ambiguous: isAmbiguous, oldRva, newRva, bodyHash } of diffReport?.items ?? []) {
+    if (method !== "body_hash" || isAmbiguous || oldRva == null || newRva == null || !bodyHash) continue;
     if (byHash.has(bodyHash)) duplicates.add(bodyHash);
     byHash.set(bodyHash, [newRva]);
   }

@@ -56,12 +56,16 @@ function renderAudit(audit) {
   if (audit) {
     const count = audit.targetAccessCount;
     const blocked = Array.isArray(audit.blockedAttempts) ? audit.blockedAttempts.length : audit.blockedAttempts;
-    if (audit.clean === true && count === 0) {
+    if (audit.clean === false || (typeof count === "number" && count > 0)) {
+      tone = "violation";
+      const shown = typeof count === "number" ? num(count) : tr("ölçülmedi");
+      message = esc(tr(`Taint Bariyeri İhlali · Hedef erişimi: ${shown}`));
+    } else if (audit.clean === true && (audit.accessMeasurement === "unmeasured_cli" || count == null)) {
+      tone = "unknown";
+      message = esc(tr("Ön-denetim temiz · CLI hedef erişimi ölçülmedi"));
+    } else if (audit.clean === true && count === 0) {
       tone = "clean";
       message = esc(tr("Hedef erişimi: 0 · Taint Bariyeri Temiz"));
-    } else if (audit.clean === false || count > 0) {
-      tone = "violation";
-      message = esc(tr(`Taint Bariyeri İhlali · Hedef erişimi: ${num(count)}`));
     } else {
       message = esc(tr("Taint Bariyeri doğrulanamadı"));
     }

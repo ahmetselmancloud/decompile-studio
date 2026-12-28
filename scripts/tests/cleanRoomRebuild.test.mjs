@@ -246,5 +246,59 @@ test("runCleanRoomRebuild enforces zero target access, extracts SPEC_GAP and bui
 
   const saved = JSON.parse(await readFile(result.auditPath, "utf8"));
   assert.equal(saved.targetAccessCount, 0);
+  assert.equal(saved.accessMeasurement, "instrumented_runner");
   assert.equal(saved.blockedAttempts, 1);
+});
+
+test("P0-1 & P0-2: real CLI path sanitizes process.env, reports unmeasured_cli and allows retry after aborted build", async (t) => {
+  const root = await temp(t);
+  const outputDir = path.join(root, "out");
+  const buildDir = path.join(outputDir, "build");
+  const scriptPath = path.join(root, "fake-cli.mjs");
+  const markerPath = path.join(root, "first-run.flag");
+  await mkdir(outputDir, { recursive: true });
+  // Spec adımı outputDir'e dosyaları önceden yazar; buildDir ayrı alt klasördedir.
+  await writeFile(path.join(outputDir, "SPEC.md"), "# spec\n");
+  await writeFile(path.join(outputDir, "spec-ir.json"), JSON.stringify(makeIr()));
+
+  await writeFile(
+    scriptPath,
+    [
+      'import fs from "node:fs";',
+      `const marker = ${JSON.stringify(markerPath)};`,
+      'if (!fs.existsSync(marker)) { fs.writeFileSync(marker, "aborted"); process.exit(1); }',
+      'console.log("LEAK=" + (process.env.ANTHROPIC_API_KEY || "NONE"));',
+      'console.log("CR=" + (process.env.CLEAN_ROOM_MODE || "NO"));',
+    ].join("\n"),
+  );
+
+  const prevKey = process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY = "sk-ant-secret-must-not-leak";
+  try {
+    // 1. deneme yarıda kesilir (.cleanroom oluşur ama cleanroom-audit.json henüz yoktur)
+    await assert.rejects(() =>
+      runCleanRoomRebuild({
+        buildDir,
+        specIr: makeIr(),
+        settings: { _testRebuildScript: scriptPath },
+      }),
+    );
+    // 2. deneme aynı buildDir içinde kilitlenmeden tamamlanmalıdır
+    const result = await runCleanRoomRebuild({
+      buildDir,
+      specIr: makeIr(),
+      settings: { _testRebuildScript: scriptPath },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.audit.accessMeasurement, "unmeasured_cli");
+    assert.equal(result.audit.targetAccessCount, null);
+    assert.ok(result.logs.some((l) => l.includes("LEAK=NONE")), "sensitive env must not leak to CLI");
+    assert.ok(result.logs.some((l) => l.includes("CR=1")), "CLEAN_ROOM_MODE must be passed to CLI");
+    const saved = JSON.parse(await readFile(result.auditPath, "utf8"));
+    assert.equal(saved.accessMeasurement, "unmeasured_cli");
+    assert.equal(saved.targetAccessCount, null);
+  } finally {
+    if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = prevKey;
+  }
 });

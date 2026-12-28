@@ -1,5 +1,6 @@
 // backend/dynamicStore.js: observational evidence only; absence of an observation is not proof.
 import { DatabaseSync } from "node:sqlite";
+import { isCorruptError } from "./sqliteFiles.js";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -61,19 +62,24 @@ export class DynamicObservationStore {
   constructor(dbPath = ":memory:") {
     if (dbPath !== ":memory:") fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
     this.db = new DatabaseSync(dbPath);
-    if (dbPath !== ":memory:") this.db.exec("PRAGMA journal_mode = WAL");
-    this.db.exec(`
-      PRAGMA foreign_keys = ON;
-      PRAGMA busy_timeout = 5000;
-      CREATE TABLE IF NOT EXISTS dynamic_runs(run_id TEXT PRIMARY KEY, module_fingerprint TEXT NOT NULL,
-        scenario TEXT, tool TEXT, tool_version TEXT, level TEXT, trace_path TEXT, captured_at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS observations(id INTEGER PRIMARY KEY AUTOINCREMENT,
-        run_id TEXT NOT NULL REFERENCES dynamic_runs(run_id) ON DELETE CASCADE, module_fingerprint TEXT NOT NULL,
-        src_rva INTEGER NOT NULL, dst_rva INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'call',
-        count INTEGER NOT NULL DEFAULT 1, captured_at TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS idx_obs_edge ON observations(module_fingerprint, src_rva, dst_rva);
-      CREATE INDEX IF NOT EXISTS idx_obs_run ON observations(run_id);
-    `);
+    try {
+      if (dbPath !== ":memory:") this.db.exec("PRAGMA journal_mode = WAL");
+      this.db.exec(`
+        PRAGMA foreign_keys = ON;
+        PRAGMA busy_timeout = 5000;
+        CREATE TABLE IF NOT EXISTS dynamic_runs(run_id TEXT PRIMARY KEY, module_fingerprint TEXT NOT NULL,
+          scenario TEXT, tool TEXT, tool_version TEXT, level TEXT, trace_path TEXT, captured_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS observations(id INTEGER PRIMARY KEY AUTOINCREMENT,
+          run_id TEXT NOT NULL REFERENCES dynamic_runs(run_id) ON DELETE CASCADE, module_fingerprint TEXT NOT NULL,
+          src_rva INTEGER NOT NULL, dst_rva INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'call',
+          count INTEGER NOT NULL DEFAULT 1, captured_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_obs_edge ON observations(module_fingerprint, src_rva, dst_rva);
+        CREATE INDEX IF NOT EXISTS idx_obs_run ON observations(run_id);
+      `);
+    } catch (err) {
+      try { this.db.close(); } catch { /* ignore */ }
+      throw err;
+    }
   }
 
   recordRun({ runId, moduleFingerprint, expectedFingerprint, scenario = "", tool = "etw", toolVersion = "",
@@ -174,5 +180,24 @@ export class DynamicObservationStore {
 
   close() {
     this.db.close();
+  }
+}
+
+/**
+ * `observations.db` dosyasını güvenli açar; yalnızca gerçek SQLite bozulmasında
+ * dosyayı `.corrupt.<ts>` adıyla kenara taşıyıp temiz veritabanı oluşturur.
+ */
+export function openDynamicStoreSafe(dbPath, { warn = (msg) => console.warn(msg) } = {}) {
+  try {
+    return new DynamicObservationStore(dbPath);
+  } catch (err) {
+    if (!dbPath || dbPath === ":memory:" || !isCorruptError(err)) throw err;
+    const stamp = Date.now();
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const f = `${dbPath}${suffix}`;
+      if (fs.existsSync(f)) fs.renameSync(f, `${dbPath}.corrupt.${stamp}${suffix}`);
+    }
+    warn(`[observations] bozuk veritabanı kenara taşındı ve yeniden oluşturuldu: ${err?.message || err}`);
+    return new DynamicObservationStore(dbPath);
   }
 }

@@ -1,6 +1,7 @@
 import { getLanguage, resolveLanguage, setLanguage, tr } from "../ui/lib/i18n.js";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, shell } from "electron";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import hljs from "highlight.js";
@@ -24,7 +25,7 @@ import { PlanStore, buildDefaultPlan, buildPlanPrompt, parsePlanJson } from "../
 import { ReaClientManager } from "../backend/reaClient.js";
 import { listRunningPcApps, TargetSession, unwrapReaData } from "../backend/targetResolver.js";
 import { BinaryIndexStore, DEFAULT_INDEX_DIR } from "../backend/binaryIndexStore.js";
-import { DynamicObservationStore } from "../backend/dynamicStore.js";
+import { openDynamicStoreSafe } from "../backend/dynamicStore.js";
 import { locateReaCore } from "../backend/workerGuard.js";
 import { closeGhidraServers } from "../backend/ghidraServer.js";
 import { callees, normalizeXrefs, referencedStrings } from "../backend/xrefAnalysis.js";
@@ -128,7 +129,7 @@ const targetSession = new TargetSession(
 
 const codeStore = new CodeEvidenceStore();
 const studioSession = new StudioSession({ codeStore });
-const dynamicStore = new DynamicObservationStore(path.join(WORKSPACE_DIR, "observations.db"));
+const dynamicStore = openDynamicStoreSafe(path.join(WORKSPACE_DIR, "observations.db"));
 const workbench = new Workbench({
   targetSession,
   annotations: studioSession.store.annotations,
@@ -997,9 +998,18 @@ ipcMain.handle("rebuild:start", async (_ev, { outputDir, specPath, userGoal = ""
             observations: obsState?.rows || [],
             claims: evidenceState?.claims || [],
           });
-      const forbiddenRoots = [targetSession.activeTarget?.path, WORKSPACE_DIR, DEFAULT_INDEX_DIR].filter(Boolean);
+      const cleanBuildDir = path.join(outputDir, "build");
+      const targetPath = targetSession.activeTarget?.path;
+      const forbiddenRoots = [targetPath, WORKSPACE_DIR, DEFAULT_INDEX_DIR].filter(Boolean);
+      if (targetPath) {
+        const targetDir = path.dirname(path.resolve(targetPath));
+        const isRoot = targetDir === path.parse(targetDir).root || targetDir.toLowerCase() === os.homedir().toLowerCase();
+        const relOut = path.relative(targetDir, path.resolve(cleanBuildDir));
+        const containsBuild = relOut === "" || (!relOut.startsWith("..") && !path.isAbsolute(relOut));
+        if (!isRoot && !containsBuild) forbiddenRoots.push(targetDir);
+      }
       const result = await runCleanRoomRebuild({
-        buildDir: outputDir,
+        buildDir: cleanBuildDir,
         specIr,
         forbiddenRoots,
         targetStack,
@@ -1008,7 +1018,10 @@ ipcMain.handle("rebuild:start", async (_ev, { outputDir, specPath, userGoal = ""
         signal: activeRebuildAbort.signal,
         onLog: (line) => emitToUi("rebuild:log", line),
       });
-      emitToUi("rebuild:log", `[BUILD] Clean Room tamamlandı (hedef erişimi: ${result.audit.targetAccessCount}) -> ${result.buildDir}`);
+      const auditSummary = result.audit.accessMeasurement === "unmeasured_cli"
+        ? `[BUILD] Clean Room tamamlandı (CLI hedef erişimi ölçülmedi; ön-denetim temiz) -> ${result.buildDir}`
+        : `[BUILD] Clean Room tamamlandı (hedef erişimi: ${result.audit.targetAccessCount}) -> ${result.buildDir}`;
+      emitToUi("rebuild:log", auditSummary);
       return result;
     }
     const result = await runRebuildWithCli({

@@ -26,6 +26,12 @@ const FUNCTION_FILTERS = {
 };
 
 const now = () => new Date().toISOString();
+function isInsideDir(file, dir) {
+  if (!file || !dir || file === ":memory:") return false;
+  const norm = (p) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const rel = path.relative(norm(dir), norm(file));
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
 const num = (v, d = 0) => (v != null && Number.isFinite(Number(v)) ? Number(v) : d);
 const text = (v, d = "") => (v == null ? d : String(v));
 const flag = (v) => (v ? 1 : 0);
@@ -87,14 +93,20 @@ export class BinaryIndexStore {
   #dir = null;
   #cache = null;
   #cacheOptions;
+  #readOnly = false;
+  #allowCorruptReset = false;
 
   /**
    * `dbPath` (veya düz metin) tek sabit dosya açar. Verilmezse her hedef `dir` altında kendi dosyasını
    * alır ve kullanmadan önce `openTarget` çağrılmalıdır.
    */
   constructor(options = {}) {
-    const { dbPath, dir = DEFAULT_INDEX_DIR, cachePath, cacheMaxBytes } =
+    const { dbPath, dir = DEFAULT_INDEX_DIR, cachePath, cacheMaxBytes, readOnly = false, allowCorruptReset } =
       typeof options === "string" ? { dbPath: options } : options;
+    this.#readOnly = Boolean(readOnly);
+    this.#allowCorruptReset = Boolean(
+      !this.#readOnly && (allowCorruptReset ?? (!dbPath || isInsideDir(dbPath, DEFAULT_INDEX_DIR))),
+    );
     const base = dbPath ? path.dirname(dbPath) : path.dirname(dir);
     this.#cacheOptions = {
       dbPath: cachePath ?? (dbPath === ":memory:" ? ":memory:" : path.join(base, "cache.db")),
@@ -153,11 +165,11 @@ export class BinaryIndexStore {
 
   #openFile(file) {
     this.dbPath = file;
-    if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (!this.#readOnly && file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
     try {
       this.#connect();
     } catch (err) {
-      if (!isCorruptError(err) || file === ":memory:") throw err;
+      if (!this.#allowCorruptReset || !isCorruptError(err) || file === ":memory:") throw err;
       this.#closeIndex();
       removeDb(file);
       this.dbPath = file;
@@ -166,6 +178,16 @@ export class BinaryIndexStore {
   }
 
   #connect() {
+    if (this.#readOnly) {
+      this.#db = new DatabaseSync(this.dbPath, { readOnly: true });
+      this.#db.exec("PRAGMA busy_timeout = 5000;");
+      const fts = new Set(
+        this.#db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('functions_fts', 'strings_fts')").all().map((r) => r.name),
+      );
+      this.#hasFunctionsFts = fts.has("functions_fts");
+      this.#hasStringsFts = fts.has("strings_fts");
+      return;
+    }
     this.#db = new DatabaseSync(this.dbPath);
     this.#db.exec(`
       PRAGMA busy_timeout = 5000;
