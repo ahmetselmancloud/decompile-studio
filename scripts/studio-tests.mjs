@@ -252,7 +252,7 @@ test("truncate bilgisi döner", () => {
   assert.ok(res.totalChars > 5);
 });
 test("kaynak taraması node_modules'ü atlar", () => {
-  const files = listDirectorySourceFiles(ROOT, 5000);
+  const files = listDirectorySourceFiles(ROOT, 50_000); // native/**/target derleme çıktısı 5 bin dosyayı aşabiliyor
   assert.ok(files.length > 5);
   assert.ok(files.includes("ui/renderer.js"));
   assert.ok(!files.some((f) => f.startsWith("node_modules/")));

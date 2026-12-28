@@ -98,9 +98,13 @@ export function compareVersions({ oldDir, newDir, maxFiles = 300 } = {}) {
     const oldTokens = tokensOf(oldText);
     const newTokens = tokensOf(newText);
 
-    const newNumbers = newTokens.numbers.filter((n) => !oldTokens.numbers.includes(n));
-    const removedNumbers = oldTokens.numbers.filter((n) => !newTokens.numbers.includes(n));
-    const newStrings = newTokens.strings.filter((s) => !oldTokens.strings.includes(s));
+    const missingFrom = (list) => {
+      const known = new Set(list);
+      return (token) => !known.has(token);
+    };
+    const newNumbers = newTokens.numbers.filter(missingFrom(oldTokens.numbers));
+    const removedNumbers = oldTokens.numbers.filter(missingFrom(newTokens.numbers));
+    const newStrings = newTokens.strings.filter(missingFrom(oldTokens.strings));
 
     changed.push({
       path: rel,

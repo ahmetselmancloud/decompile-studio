@@ -2,6 +2,7 @@ import { escapeHtml, assetUrl, renderMarkdown } from "./lib/html.js";
 import { locale, setLanguage, startPageTranslation, tr } from "./lib/i18n.js";
 import { api, revealExport } from "./lib/ipc.js";
 import { CLAIM_STATUS_LABELS, EVIDENCE_KIND_LABELS, formatEvidenceDate } from "./lib/labels.js";
+import { capLog, latestOnly, throttle } from "./lib/stream.js";
 import {
   applyEvidenceState,
   applyObservationState,
@@ -12,7 +13,7 @@ import {
 } from "./store.js";
 import { initNavigation, goTo, linkify, canNavigate, resetTrail } from "./lib/navigation.js";
 import { initAdbTab } from "./tabs/adb.js";
-import { initCodeViewer, paintCode } from "./tabs/codeViewer.js";
+import { initCodeViewer } from "./tabs/codeViewer.js";
 import { initConflictsTab } from "./tabs/conflicts.js";
 import { initDiffView, resetDiffView } from "./tabs/diffView.js";
 import { initExplorer, resetExplorer } from "./tabs/explorer.js";
@@ -1088,7 +1089,6 @@ els.btnScanRunning.addEventListener("click", async () => {
 
 // Chat & Agent Streaming
 let activeAssistantMsg = null;
-let renderScheduled = false;
 
 function clipText(text, maxChars = 220) {
   const clean = String(text ?? "").replace(/\s+/g, " ").trim();
@@ -1347,18 +1347,14 @@ async function enhanceCodeBlocksInContainer(container) {
   }
 }
 
-function scheduleAssistantRender() {
-  if (renderScheduled || !activeAssistantMsg) return;
-  renderScheduled = true;
-  requestAnimationFrame(() => {
-    renderScheduled = false;
-    if (!activeAssistantMsg) return;
-    activeAssistantMsg.bodyEl.innerHTML = renderMarkdown(
-      activeAssistantMsg.rawText || tr("_İnceleniyor..._"),
-    );
-    els.chatFeed.scrollTop = els.chatFeed.scrollHeight;
-  });
-}
+// Her çizim metnin tamamını yeniden işler; sık çizim uzun yanıtlarda arayüzü durduruyordu.
+const scheduleAssistantRender = throttle(() => {
+  if (!activeAssistantMsg || activeAssistantMsg.finished) return;
+  activeAssistantMsg.bodyEl.innerHTML = renderMarkdown(
+    activeAssistantMsg.rawText || tr("_İnceleniyor..._"),
+  );
+  els.chatFeed.scrollTop = els.chatFeed.scrollHeight;
+}, 100);
 
 async function sendChatMessage(customPrompt = null, { forceChat = false } = {}) {
   if (state.isGenerating) return;
@@ -1445,6 +1441,7 @@ async function sendChatMessage(customPrompt = null, { forceChat = false } = {}) 
         setMessageStatus(activeAssistantMsg, "Tamamlandı", "done");
       }
       activeAssistantMsg.activitySummaryMeta.textContent = activityMetaText(activeAssistantMsg);
+      activeAssistantMsg.finished = true; // bekleyen akış çizimi kod düğmelerini ve bağlantıları silmesin
       activeAssistantMsg.bodyEl.innerHTML = renderMarkdown(activeAssistantMsg.rawText || "");
       await enhanceCodeBlocksInContainer(activeAssistantMsg.bodyEl);
       await linkify(activeAssistantMsg.bodyEl);
@@ -1726,6 +1723,12 @@ function renderCodeList() {
   }
 }
 
+/** Kod gövdesi seçilince okunur; renklendirme de bitince tek seferde yazılır, arada eski kod ekranda kalır. */
+const loadArtifact = latestOnly(async (id) => {
+  const item = await api.getCodeArtifact(id);
+  return item && { item, html: await api.highlightCode(item.code, item.language) };
+});
+
 async function selectCodeArtifact(itemId) {
   state.selectedCodeId = itemId;
   renderCodeList();
@@ -1738,13 +1741,15 @@ async function selectCodeArtifact(itemId) {
     if (await goTo(rva)) return;
   }
   const info = rva != null && canNavigate() ? await api.workbench("info", { address: rva }).catch(() => null) : null;
-  if (state.selectedCodeId !== itemId) return;
-  setState({ currentInfo: info, viewerItem: item, currentAddress: info?.address ?? null });
+  const loaded = (await loadArtifact(itemId))?.value;
+  if (!loaded || state.selectedCodeId !== itemId) return;
+  const shown = loaded.item;
+  setState({ currentInfo: info, viewerItem: shown, currentAddress: info?.address ?? null });
 
-  els.viewerTitle.textContent = item.title;
-  els.viewerSource.textContent = `${item.source} · ${item.language}`;
-  enableCodeActions(item);
-  await paintCode(item.code, item.language);
+  els.viewerTitle.textContent = shown.title;
+  els.viewerSource.textContent = `${shown.source} · ${shown.language}`;
+  enableCodeActions(shown);
+  els.viewerCode.innerHTML = loaded.html;
   linkify(els.viewerCode);
 }
 
@@ -1930,7 +1935,7 @@ if (els.btnExtractConsts) {
     if (!item) return;
     showAnalysisPanel(`Sabitler — ${item.title}`);
     try {
-      const res = await api.extractConsts({ code: item.code });
+      const res = await api.extractConsts({ code: (await api.getCodeArtifact(item.id))?.code });
       const constants = res?.constants || [];
       if (constants.length === 0) {
         els.analysisResults.innerHTML = `<div class="empty-note">Sabit/alan/enum bulunamadı.</div>`;
@@ -2030,7 +2035,7 @@ if (els.btnCompareVersions) {
 }
 
 els.btnCopySelected.addEventListener("click", async () => {
-  const item = state.codeItems.find((i) => i.id === state.selectedCodeId);
+  const item = await api.getCodeArtifact(state.selectedCodeId);
   if (!item) return;
   await navigator.clipboard.writeText(item.code);
   els.btnCopySelected.textContent = "Kopyalandı";
@@ -2042,8 +2047,8 @@ els.btnToggleBasketSelected.addEventListener("click", async () => {
   await api.toggleBasket(state.selectedCodeId);
 });
 
-els.btnExplainSelected.addEventListener("click", () => {
-  const item = state.codeItems.find((i) => i.id === state.selectedCodeId);
+els.btnExplainSelected.addEventListener("click", async () => {
+  const item = await api.getCodeArtifact(state.selectedCodeId);
   if (!item) return;
   const snippet = item.code.slice(0, 8000);
   sendChatMessage(
@@ -2578,10 +2583,13 @@ api.onEvent("code:updated", (codeState) => {
   const selectedExists = state.selectedCodeId && state.codeItems.some((i) => i.id === state.selectedCodeId);
   if (ownArtifact() && (state.codeItems.length === prevLen || state.codeItems[0] === ownArtifact())) {
     syncOwnArtifact(); // görünüm zaten doğru; yalnızca liste ve düğmeler yenilenir
-  } else if (state.codeItems.length > 0 && (!state.selectedCodeId || state.codeItems.length > prevLen)) {
+  } else if (state.codeItems.length > 0 && (!selectedExists || state.codeItems.length > prevLen)) {
     selectCodeArtifact(state.codeItems[0].id);
   } else if (selectedExists) {
-    selectCodeArtifact(state.selectedCodeId);
+    const fresh = selectedArtifact();
+    const shown = state.viewerItem;
+    if (shown?.id === fresh.id && shown.updatedAt === fresh.updatedAt) enableCodeActions(fresh);
+    else selectCodeArtifact(fresh.id);
   } else if (state.selectedCodeId) {
     // Seçili kayıt silindiyse görüntüleyiciyi sıfırla.
     state.selectedCodeId = null;
@@ -2932,7 +2940,7 @@ els.btnRunGhidraDeep?.addEventListener("click", async () => {
 
 function appendRebuildLog(line) {
   if (!els.rebuildLog) return;
-  els.rebuildLog.textContent += `\n${line}`;
+  els.rebuildLog.textContent = capLog(`${els.rebuildLog.textContent}\n${line}`);
   els.rebuildLog.scrollTop = els.rebuildLog.scrollHeight;
 }
 

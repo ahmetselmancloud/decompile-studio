@@ -236,6 +236,20 @@ export class CodeEvidenceStore {
     };
   }
 
+  /** Arayüz listesine giden hafif kopya: kod gövdesi yok, seçilince `getArtifact` ile okunur. */
+  getSummary() {
+    return {
+      items: this.items.map(({ id, title, source, language, code, meta, updatedAt }) => ({
+        id, title, source, language, meta, updatedAt, codeLength: code.length,
+      })),
+      basketIds: this.basket,
+    };
+  }
+
+  getArtifact(itemId) {
+    return this.items.find((item) => item.id === itemId) ?? null;
+  }
+
   exportBundle({ targetName = "hedef", featureTitle = "ozellik-kodlari", exportsDir = EXPORTS_DIR, itemIds = null }) {
     const selectedIds = itemIds && itemIds.length > 0 ? itemIds : this.basket.length > 0 ? this.basket : this.items.map((i) => i.id);
     const selected = this.items.filter((i) => selectedIds.includes(i.id));

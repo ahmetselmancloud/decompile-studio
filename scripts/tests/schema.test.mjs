@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +9,22 @@ import { test } from "node:test";
 import { BinaryIndexStore } from "../../backend/binaryIndexStore.js";
 import { runFiveEvidenceGates } from "../../backend/evidenceGates.js";
 
-test("v3 indeksi satır kaybetmeden v6 olur ve ikinci açılış bir şey değiştirmez", () => {
+/** edges tablosunu v7 öncesi yerleşimine (ayrı id + idx_edge_src) çevirir. */
+const OLD_EDGES = `
+  DROP INDEX idx_fn_name;
+  ALTER TABLE edges RENAME TO edges_v7;
+  CREATE TABLE edges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    module_id INTEGER NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
+    src_rva INTEGER NOT NULL, dst_rva INTEGER NOT NULL, kind TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 1.0, site_rva INTEGER DEFAULT 0
+  );
+  CREATE INDEX idx_edge_src ON edges (module_id, src_rva, kind);
+  INSERT INTO edges (module_id, src_rva, dst_rva, kind, confidence, site_rva)
+    SELECT module_id, src_rva, dst_rva, kind, confidence, site_rva FROM edges_v7 ORDER BY module_id, src_rva, site_rva;
+  DROP TABLE edges_v7;`;
+
+test("v3 indeksi satır kaybetmeden v7 olur ve ikinci açılış bir şey değiştirmez", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ds-schema-"));
   const file = path.join(dir, "index.db");
   const open = () => new BinaryIndexStore({ dbPath: file });
@@ -17,6 +33,7 @@ test("v3 indeksi satır kaybetmeden v6 olur ve ikinci açılış bir şey deği�
   store.replaceFunctionsBatch(id, [{ rva: 0x1000, size: 16, name: "main" }]);
   store.close();
   const raw = new DatabaseSync(file);
+  raw.exec(OLD_EDGES);
   raw.exec("DROP TABLE xedges; ALTER TABLE modules DROP COLUMN addr_kind; PRAGMA user_version = 3");
   raw.close();
   for (let i = 0; i < 2; i++) {
@@ -31,7 +48,7 @@ test("v3 indeksi satır kaybetmeden v6 olur ve ikinci açılış bir şey deği�
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("P1-4: v4/v5 göçü scan_runs işaretini temizler ve yeniden tarama taze indeksle birebir eşleşir", () => {
+test("P1-4: v4/v5/v6 göçü scan_runs işaretini temizler ve yeniden tarama taze indeksle birebir eşleşir", () => {
   const coreBin = path.resolve("native/rea-core/target/release/rea-core.exe");
   const targetPe = fs.existsSync("C:\\Windows\\System32\\version.dll") ? "C:\\Windows\\System32\\version.dll" : coreBin;
   if (!fs.existsSync(coreBin) || !fs.existsSync(targetPe)) return;
@@ -54,8 +71,18 @@ test("P1-4: v4/v5 göçü scan_runs işaretini temizler ve yeniden tarama taze i
           db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n,
         ]),
       );
-      const edgeSums = db.prepare("SELECT SUM(src_rva) AS s, SUM(dst_rva + site_rva) AS d FROM edges").get();
-      return { counts, edgeSums };
+      const digest = (sql) => {
+        const hash = createHash("sha256");
+        for (const row of db.prepare(sql).iterate()) hash.update(JSON.stringify(row));
+        return hash.digest("hex");
+      };
+      const COLUMNS = "module_id, src_rva, kind, dst_rva, site_rva";
+      return {
+        counts,
+        edges: digest(`SELECT ${COLUMNS}, confidence FROM edges ORDER BY ${COLUMNS}`),
+        edgesIn: digest(`SELECT ${COLUMNS}, confidence FROM edges_in ORDER BY ${COLUMNS}`),
+        functions: digest("SELECT id, rva, end_rva, name, body_hash, lib_match FROM functions ORDER BY id"),
+      };
     } finally {
       db.close();
     }
@@ -73,15 +100,15 @@ test("P1-4: v4/v5 göçü scan_runs işaretini temizler ve yeniden tarama taze i
     assert.ok(freshRes.edgeCount > 0);
     const freshSnap = snapshot(freshDb);
 
-    // 2) v4 ve v5 sürümlerinden göç: scan_runs silinmeli ve yeniden tarama taze ile birebir aynı olmalı
+    // 2) v4, v5 ve v6 sürümlerinden göç: scan_runs silinmeli ve yeniden tarama taze ile birebir aynı olmalı
     const ck = new DatabaseSync(freshDb);
     ck.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     ck.close();
-    for (const oldVer of [4, 5]) {
+    for (const oldVer of [4, 5, 6]) {
       const migDb = path.join(dir, `mig-v${oldVer}.db`);
       fs.copyFileSync(freshDb, migDb);
       const raw = new DatabaseSync(migDb);
-      raw.exec(`
+      raw.exec(`${OLD_EDGES}
         DELETE FROM edges WHERE id % 2 = 0;
         UPDATE modules SET stage_l2 = 1;
         PRAGMA user_version = ${oldVer};
@@ -95,6 +122,12 @@ test("P1-4: v4/v5 göçü scan_runs işaretini temizler ve yeniden tarama taze i
       sMig.close();
 
       const checkRaw = new DatabaseSync(migDb, { readOnly: true });
+      const object = (name) => checkRaw.prepare("SELECT sql FROM sqlite_master WHERE name = ?").get(name)?.sql;
+      assert.equal(checkRaw.prepare("PRAGMA user_version").get().user_version, 7);
+      assert.match(object("edges"), /WITHOUT ROWID/);
+      assert.equal(object("idx_edge_src"), undefined);
+      assert.match(object("idx_fn_name"), /COLLATE NOCASE/);
+      assert.equal(checkRaw.prepare("SELECT COUNT(*) AS n FROM functions").get().n, freshSnap.counts.functions, "L1 korunmalı");
       assert.equal(checkRaw.prepare("SELECT COUNT(*) AS n FROM scan_runs").get().n, 0, "göç scan_runs'ı temizlemeli");
       checkRaw.close();
 

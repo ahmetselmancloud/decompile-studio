@@ -665,7 +665,6 @@ export class StudioSession {
   snapshot() {
     return {
       project: this.activeProject,
-      codeState: this.codeStore ? this.codeStore.getState() : null,
       chatState: this.chatSnapshot(),
       evidenceState: this.evidenceSnapshot(),
       observationState: this.observationSnapshot(),

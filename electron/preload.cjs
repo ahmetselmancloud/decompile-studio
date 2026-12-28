@@ -111,6 +111,7 @@ contextBridge.exposeInMainWorld("reaStudio", {
   markConflicts: (payload) => ipcRenderer.invoke("claim:mark-conflicts", payload),
 
   // Code Basket / Export
+  getCodeArtifact: (itemId) => ipcRenderer.invoke("code:get-artifact", itemId),
   toggleBasket: (itemId) => ipcRenderer.invoke("code:toggle-basket", itemId),
   deleteCodeArtifact: (payload) => ipcRenderer.invoke("code:delete-artifact", payload),
   addSnippetToBasket: (snippet) => ipcRenderer.invoke("code:add-snippet", snippet),

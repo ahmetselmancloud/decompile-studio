@@ -11,7 +11,7 @@ import { isCorruptError, isIntact, removeDb, wasClosedUncleanly } from "./sqlite
 
 export const DEFAULT_INDEX_DIR = path.join(WORKSPACE_DIR, "index");
 // native/rea-core/src/index.rs aynı sürümü bekler; ikisi birlikte değişir.
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 /** Modülün `functions.rva` sütunundaki adresin anlamı. */
 export const ADDR_KINDS = Object.freeze(["rva", "il_token", "dex_method", "hbc_fn", "js_offset", "snapshot"]);
 
@@ -401,10 +401,22 @@ export class BinaryIndexStore {
         `);
       });
     }
-    if (version < 6) {
+    if (version < 7) {
+      // edges anahtarına göre dizilir; ayrı id ve idx_edge_src aynı bilgiyi ikinci kez tutuyordu.
       // L1 korunur; scan_runs temizlenerek L2'nin eski işaret noktasından devam edip satır atlaması önlenir.
       this.#tx(() => {
         this.#db.exec(`
+          DROP TABLE edges;
+          CREATE TABLE edges (
+            module_id INTEGER NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
+            src_rva INTEGER NOT NULL,
+            dst_rva INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            confidence REAL NOT NULL DEFAULT 1.0,
+            site_rva INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (module_id, src_rva, kind, dst_rva, site_rva)
+          ) WITHOUT ROWID;
+          CREATE INDEX IF NOT EXISTS idx_fn_name ON functions (module_id, name COLLATE NOCASE);
           DELETE FROM scan_runs;
           UPDATE modules SET stage_l2 = 0;
           PRAGMA user_version = ${SCHEMA_VERSION};
@@ -654,7 +666,7 @@ export class BinaryIndexStore {
       this.#stmt("DELETE FROM edges_in WHERE module_id = ?").run(moduleId);
     });
     const ins = this.#stmt(
-      "INSERT INTO edges (module_id, src_rva, dst_rva, kind, confidence, site_rva) VALUES (?,?,?,?,?,?)",
+      "INSERT OR IGNORE INTO edges (module_id, src_rva, dst_rva, kind, confidence, site_rva) VALUES (?,?,?,?,?,?)",
     );
     this.#batch(edges, batchSize, (e) => {
       ins.run(
@@ -820,6 +832,8 @@ export class BinaryIndexStore {
 
     const likeClause = "AND LOWER(s.value) LIKE LOWER(?) ESCAPE '\\'";
     let result = null;
+    // Biten indekste FTS'nin "yok" yanıtı kesindir; yazım sürerken metinler FTS'den önce gelir.
+    const complete = this.getModuleById(moduleId)?.stageL2 === 1;
     if (q.length >= 3 && this.#hasStringsFts) {
       const matchExpr = trigramMatch(q);
       if (matchExpr) {
@@ -840,13 +854,13 @@ export class BinaryIndexStore {
               page.offset,
             );
             result = { total, items };
-          }
+          } else if (complete) result = { total, items: [] };
         } catch {
           result = null;
         }
       }
     }
-    if (!result?.total) {
+    if (!result) {
       result = q ? run(likeClause, [likePattern(q)], LIKE_CAP) : run("", [], 0);
     }
     return {
@@ -1001,15 +1015,10 @@ export class BinaryIndexStore {
     );
   }
 
-  /** Tam adla fonksiyon; metin indeksini kullanır, büyük modülde tabloyu taramaz. İndekste yoksa null. */
+  /** Tam adla fonksiyon; büyük/küçük harf yalnızca ASCII'de eşitlenir. Yoksa null. */
   findByName(moduleId, name) {
-    const match = name.length >= 3 && this.#hasFunctionsFts ? trigramMatch(name) : null;
-    if (!match) return null;
     return (
-      this.#stmt(
-        `SELECT f.rva FROM functions_fts ft JOIN functions f ON f.id = ft.rowid
-          WHERE ft.functions_fts MATCH ? AND f.module_id = ? AND LOWER(f.name) = LOWER(?) AND f.is_external = 0 LIMIT 1`,
-      ).get(match, moduleId, name)?.rva ?? null
+      this.#stmt("SELECT rva FROM functions WHERE module_id = ? AND name = ? COLLATE NOCASE AND is_external = 0 LIMIT 1").get(moduleId, name)?.rva ?? null
     );
   }
 
@@ -1023,9 +1032,7 @@ export class BinaryIndexStore {
       const isVa = base > 0 && value >= base && (value > 0xffffffff || !this.hasFunctionRva(moduleId, value));
       return isVa ? value - base : value;
     }
-    const row =
-      this.findByName(moduleId, s) ??
-      this.#stmt("SELECT rva FROM functions WHERE module_id = ? AND LOWER(name) = LOWER(?) AND is_external = 0 LIMIT 1").get(moduleId, s)?.rva;
+    const row = this.findByName(moduleId, s);
     if (row != null) return row;
     const fingerprint = this.annotations && s ? this.getModuleById(moduleId)?.quickFingerprint : null;
     const given = fingerprint && this.annotations.search(fingerprint, s, 20).find((a) => a.kind === "name" && a.status === "confirmed" && a.value.toLowerCase() === s.toLowerCase());
@@ -1071,7 +1078,7 @@ export class BinaryIndexStore {
   /** Bir adrese gelen (to) veya fonksiyondan çıkan (from) kenarlar, adlarıyla. */
   listEdges(moduleId, rva, { direction = "to", limit = 200 } = {}) {
     const [table, key, other, order] =
-      direction === "from" ? ["edges", "src_rva", "dst_rva", "e.id"] : ["edges_in", "dst_rva", "src_rva", "e.kind, e.src_rva"];
+      direction === "from" ? ["edges", "src_rva", "dst_rva", "e.site_rva, e.dst_rva"] : ["edges_in", "dst_rva", "src_rva", "e.kind, e.src_rva"];
     const rows = this.#stmt(
       `SELECT e.src_rva AS srcRva, e.dst_rva AS dstRva, e.kind, e.confidence, e.site_rva AS siteRva,
               COALESCE(
@@ -1161,6 +1168,24 @@ export class BinaryIndexStore {
       codeRatio, stringRatio, JSON.stringify(limitations), now(), moduleId,
     );
     this.setStageProgress(moduleId, "L2", "done", 1, "");
+    this.#optimize();
+  }
+
+  /** Sorgu istatistikleri ve parçalı FTS segmentleri. Kısa adımlar: ana süreç aynı dosyaya yazarken beklemesin. */
+  #optimize() {
+    this.#db.exec("PRAGMA optimize");
+    const changes = () => this.#db.prepare("SELECT total_changes() AS n").get().n;
+    for (const [has, table] of [[this.#hasStringsFts, "strings_fts"], [this.#hasFunctionsFts, "functions_fts"]]) {
+      if (!has) continue;
+      const merge = this.#db.prepare(`INSERT INTO ${table}(${table}, rank) VALUES('merge', ?)`);
+      let before;
+      let pages = -500; // eksi değer: 'optimize' gibi bütün segmentleri tek segmente toplar
+      do {
+        before = changes();
+        merge.run(pages);
+        pages = 500;
+      } while (changes() - before >= 2);
+    }
   }
 
   /** Modüller arası kenarlar (JNI, P/Invoke). `src` modülünün eski kenarlarının yerine geçer. */
@@ -1254,7 +1279,7 @@ export class BinaryIndexStore {
     let frontier = seeds;
     const results = [];
     const outStmt = this.#stmt(
-      "SELECT dst_rva AS neighbor, kind FROM edges WHERE module_id = ? AND src_rva = ? AND kind IN ('call_direct','tail_call') LIMIT 40",
+      "SELECT dst_rva AS neighbor, kind FROM edges WHERE module_id = ? AND src_rva = ? AND kind IN ('call_direct','tail_call') ORDER BY kind, site_rva LIMIT 40",
     );
     const inStmt = this.#stmt(
       "SELECT src_rva AS neighbor, kind FROM edges_in WHERE module_id = ? AND dst_rva = ? AND kind IN ('call_direct','tail_call') LIMIT 40",

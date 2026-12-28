@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 /// Small transactions: the app writes to the same database and must never wait long for the lock.
 const TX_ROWS: usize = 10_000;
 const FTS_FULL_LIMIT: usize = 50_000;
@@ -134,10 +134,33 @@ impl Writer {
         }
     }
 
-    fn clear_edges_in(&mut self) -> Res<()> {
-        const KEY: &str = "dst_rva,kind,src_rva,site_rva";
-        let sql = format!("DELETE FROM edges_in WHERE module_id=?1 AND ({KEY}) IN (SELECT {KEY} FROM edges_in WHERE module_id=?1 LIMIT {TX_ROWS})");
-        while self.db.execute(&sql, [self.module])? == TX_ROWS {}
+    fn clear_edges(&mut self) -> Res<()> {
+        for (table, key) in [("edges", "src_rva,kind,dst_rva,site_rva"), ("edges_in", "dst_rva,kind,src_rva,site_rva")] {
+            let sql = format!("DELETE FROM {table} WHERE module_id=?1 AND ({key}) IN (SELECT {key} FROM {table} WHERE module_id=?1 LIMIT {TX_ROWS})");
+            while self.db.execute(&sql, [self.module])? == TX_ROWS {}
+        }
+        Ok(())
+    }
+
+    /// Query statistics and one FTS segment instead of many. Merges in small steps: a single 'optimize'
+    /// would hold the write lock while the app waits for it on its main thread.
+    fn optimize(&mut self) -> Res<()> {
+        self.db.execute_batch("PRAGMA optimize")?;
+        for fts in ["strings_fts", "functions_fts"] {
+            if !self.has_table(fts)? {
+                continue;
+            }
+            let mut st = self.db.prepare(&format!("INSERT INTO {fts}({fts},rank) VALUES('merge',?1)"))?;
+            let mut pages = -500; // negative: collects every segment first, as 'optimize' does
+            loop {
+                let before = self.db.total_changes();
+                st.execute([pages])?;
+                if self.db.total_changes() - before < 2 {
+                    break;
+                }
+                pages = 500;
+            }
+        }
         Ok(())
     }
 
@@ -169,6 +192,10 @@ impl Writer {
         self.clear("functions", fts.then_some("name"))?;
         self.clear("links", None)?;
         self.clear("scan_runs", None)?;
+        // Filling an empty table is 1.5 s faster on 830k functions without this index; `index` builds it afterwards.
+        if self.db.query_row("SELECT 1 FROM functions LIMIT 1", [], |_| Ok(())).optional()?.is_none() {
+            self.db.execute_batch("DROP INDEX IF EXISTS idx_fn_name")?;
+        }
         struct Row<'a> {
             begin: u32,
             end: u32,
@@ -368,6 +395,7 @@ fn index(o: &Options) -> Res<()> {
         w.write_functions(&named, &imports, &exports)?;
     }
     let l1_ms = started.elapsed().as_millis() as u64;
+    w.db.execute_batch("CREATE INDEX IF NOT EXISTS idx_fn_name ON functions (module_id, name COLLATE NOCASE)")?;
     if o.l1_only {
         emit(json!({ "event": "done", "ok": true, "functionCount": named.len(), "l1Ms": l1_ms, "elapsedMs": l1_ms }));
         return Ok(());
@@ -385,8 +413,7 @@ fn index(o: &Options) -> Res<()> {
         w.clear("scan_runs", None)?;
         let fts = w.has_table("strings_fts")?;
         w.clear("strings", fts.then_some("value"))?;
-        w.clear("edges", None)?;
-        w.clear_edges_in()?;
+        w.clear_edges()?;
         w.db.execute("DELETE FROM fragments WHERE module_id=?1", [o.module_id])?;
         w.scan_run("config", 0, "done", &config)?;
     }
@@ -432,8 +459,8 @@ fn index(o: &Options) -> Res<()> {
     };
     w.stage("L2", "running", 0.6, "ilişkiler yazılıyor")?;
     // Each table is written in its own key order; random order rewrites most index pages in every transaction.
-    code.edges.sort_unstable_by_key(|e| (e.src, e.site));
-    w.resumable("edges", "INSERT INTO edges (module_id,src_rva,dst_rva,kind,confidence,site_rva) VALUES (?1,?2,?3,?4,?5,?6)", &code.edges, |st, e, m| {
+    code.edges.sort_unstable_by_key(|e| (e.src, e.kind.name(), e.dst, e.site));
+    w.resumable("edges", "INSERT OR IGNORE INTO edges (module_id,src_rva,dst_rva,kind,confidence,site_rva) VALUES (?1,?2,?3,?4,?5,?6)", &code.edges, |st, e, m| {
         st.execute(params![m, e.src, e.dst, e.kind.name(), e.kind.confidence(), e.site]).map(drop)
     })?;
     code.edges.sort_unstable_by_key(|e| (e.dst, e.kind.name(), e.src, e.site));
@@ -473,13 +500,25 @@ fn index(o: &Options) -> Res<()> {
     w.db.execute("DELETE FROM scan_runs WHERE module_id=?1 AND stage='code'", [o.module_id])?;
     w.scan_run("L2", -1, "done", &flags.join(","))?;
     w.stage("L2", "done", 1.0, &format!("{} ilişki · {} string", code.edges.len(), strings.items.len()))?;
+    let done_at = Instant::now();
+    // The index is already complete; a busy database only leaves it less compact.
+    let _ = w.optimize();
+    let optimize_ms = done_at.elapsed().as_millis() as u64;
     // Keeps the WAL small; harmless when a reader blocks truncation.
     let _ = w.db.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
     emit(json!({
         "event": "done", "ok": true, "functionCount": named.len(), "fragmentCount": pdata.fragments.len(),
         "libraryFunctions": lib_count, "stringCount": strings.items.len(), "edgeCount": code.edges.len(), "edgesByKind": counts,
         "decodedBytes": code.decoded, "resumed": resumed, "codeRatio": code_ratio, "stringRatio": string_ratio, "cappedFlags": flags, "limitations": limits,
-        "l1Ms": l1_ms, "elapsedMs": started.elapsed().as_millis() as u64,
+        "l1Ms": l1_ms, "optimizeMs": optimize_ms, "peakRssBytes": peak_rss(), "elapsedMs": started.elapsed().as_millis() as u64,
     }));
     Ok(())
+}
+
+/// Largest physical memory use of this process, mapped input file included.
+fn peak_rss() -> usize {
+    use windows_sys::Win32::System::{ProcessStatus::*, Threading::GetCurrentProcess};
+    let mut m: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, size_of::<PROCESS_MEMORY_COUNTERS>() as u32) };
+    m.PeakWorkingSetSize
 }

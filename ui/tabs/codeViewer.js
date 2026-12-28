@@ -26,12 +26,6 @@ let code = null; // { lineMap, referenced }
 let asm = null; // { rows }
 let run = 0;
 
-/** Kodu renklendirip yazar. */
-export async function paintCode(text, language) {
-  const html = await api.highlightCode(text, language);
-  els.code.innerHTML = html;
-}
-
 function layout() {
   const codeless = Boolean(state.currentInfo && !state.viewerItem && !code);
   const showAsm = Boolean(state.currentInfo) && (asmOpen || codeless);
@@ -173,8 +167,9 @@ async function loadCode({ force = false } = {}) {
   }
   code = res;
   notice("");
-  await paintCode(res.code, res.language);
+  const html = await api.highlightCode(res.code, res.language);
   if (mine !== run) return;
+  els.code.innerHTML = html;
   layout();
   highlight();
   linkify(els.code);

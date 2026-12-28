@@ -159,7 +159,7 @@ codeStore.setOnChange((state) => {
   } catch (err) {
     emitToUi("log:line", `[KALICILIK] Kod kaydedilemedi: ${err?.message || err}`);
   }
-  emitToUi("code:updated", state);
+  emitToUi("code:updated", codeStore.getSummary());
 });
 
 // Web kaynağı: bilinmeyen alan adları kullanıcı onayı olmadan okunmaz. Okunan
@@ -606,7 +606,7 @@ ipcMain.handle("app:get-init-state", async () => {
     llmStatus: { status: llamaManager.status, error: llamaManager.lastError },
     reaStatus: { status: reaClient.status, toolCount: reaClient.availableTools.size },
     activeTarget: summarizeTargetForUi(targetSession.activeTarget),
-    codeState: codeStore.getState(),
+    codeState: codeStore.getSummary(),
     project: studioSession.activeProject,
     chatState: studioSession.chatSnapshot(),
     evidenceState: studioSession.evidenceSnapshot(),
@@ -782,7 +782,6 @@ ipcMain.handle("target:open-local", async (_ev, targetPath) => {
   } catch (err) {
     emitToUi("log:line", `[KALICILIK] Proje açılamadı: ${err?.message || err}`);
   }
-  emitToUi("code:updated", codeStore.getState());
   emitToUi("session:updated", studioSession.snapshot());
   return summarizeTargetForUi(target);
 });
@@ -1091,7 +1090,6 @@ ipcMain.handle("adb:pull-and-open", async (_ev, { serial, packageName, forceFres
   } catch (err) {
     emitToUi("log:line", `[KALICILIK] Proje açılamadı: ${err?.message || err}`);
   }
-  emitToUi("code:updated", codeStore.getState());
   emitToUi("session:updated", studioSession.snapshot());
   return summarizeTargetForUi(target);
 });
@@ -1099,9 +1097,7 @@ ipcMain.handle("adb:pull-and-open", async (_ev, { serial, packageName, forceFres
 ipcMain.handle("target:inspect-direct", async (_ev, { item }) => {
   const target = targetSession.activeTarget;
   if (!target) throw new Error("Aktif hedef yok.");
-  const emitArtifact = (type) => {
-    if (type === "code_artifact") emitToUi("code:updated", codeStore.getState());
-  };
+  const noEvents = () => {}; // kod kayıtlarını codeStore kendisi duyurur
 
   if (target.kind === "android") {
     if (target.monoTarget && String(item).startsWith("[Mono] ")) {
@@ -1110,9 +1106,8 @@ ipcMain.handle("target:inspect-direct", async (_ev, { item }) => {
         currentSettings,
         "inspect_mono_types",
         { type_names: [cleanName] },
-        emitArtifact,
+        noEvents,
       );
-      emitToUi("code:updated", codeStore.getState());
       return res;
     }
 
@@ -1124,9 +1119,8 @@ ipcMain.handle("target:inspect-direct", async (_ev, { item }) => {
         currentSettings,
         "inspect_il2cpp_type",
         { type_name: item },
-        emitArtifact,
+        noEvents,
       );
-      emitToUi("code:updated", codeStore.getState());
       return { il2cpp: res };
     }
 
@@ -1134,7 +1128,7 @@ ipcMain.handle("target:inspect-direct", async (_ev, { item }) => {
       currentSettings,
       "inspect_class",
       { class_name: item },
-      emitArtifact,
+      noEvents,
     );
     const methods = classInfo?.methods || [];
     const fields = classInfo?.fields || [];
@@ -1154,7 +1148,6 @@ ipcMain.handle("target:inspect-direct", async (_ev, { item }) => {
       language: "java",
       code: previewLines,
     });
-    emitToUi("code:updated", codeStore.getState());
     return { classInfo, artifact };
   }
 
@@ -1163,9 +1156,8 @@ ipcMain.handle("target:inspect-direct", async (_ev, { item }) => {
       currentSettings,
       "read_source_file",
       { file_path: item, start_line: 1, line_count: 350 },
-      emitArtifact,
+      noEvents,
     );
-    emitToUi("code:updated", codeStore.getState());
     return res;
   }
 
@@ -1174,9 +1166,8 @@ ipcMain.handle("target:inspect-direct", async (_ev, { item }) => {
       currentSettings,
       "inspect_types",
       { type_names: [item] },
-      emitArtifact,
+      noEvents,
     );
-    emitToUi("code:updated", codeStore.getState());
     return res;
   }
 
@@ -1186,9 +1177,8 @@ ipcMain.handle("target:inspect-direct", async (_ev, { item }) => {
         currentSettings,
         "inspect_il2cpp_type",
         { type_name: item },
-        emitArtifact,
+        noEvents,
       );
-      emitToUi("code:updated", codeStore.getState());
       return { il2cpp: res };
     }
 
@@ -1213,7 +1203,7 @@ ipcMain.handle("target:inspect-direct", async (_ev, { item }) => {
           currentSettings,
           "get_xrefs",
           { address: extAddr !== "EXTERNAL" ? extAddr : symName },
-          emitArtifact,
+          noEvents,
         );
         const refs = xrefRes?.references || xrefRes?.xrefs || (Array.isArray(xrefRes) ? xrefRes : []);
         if (refs.length > 0) {
@@ -1259,7 +1249,6 @@ ipcMain.handle("target:inspect-direct", async (_ev, { item }) => {
         language: "c",
         code: infoLines,
       });
-      emitToUi("code:updated", codeStore.getState());
       return { external: true, symbol: symName, artifact };
     }
 
@@ -1284,9 +1273,8 @@ ipcMain.handle("target:inspect-direct", async (_ev, { item }) => {
         currentSettings,
         "decompile_function",
         { procedure: targetProcedure },
-        emitArtifact,
+        noEvents,
       );
-      emitToUi("code:updated", codeStore.getState());
       return res;
     } catch (primaryErr) {
       // İsimle çağrı hata verirse ve adres varsa adresi doğrudan dene
@@ -1295,9 +1283,8 @@ ipcMain.handle("target:inspect-direct", async (_ev, { item }) => {
           currentSettings,
           "decompile_function",
           { procedure: targetAddr },
-          emitArtifact,
+          noEvents,
         );
-        emitToUi("code:updated", codeStore.getState());
         return res;
       }
       throw primaryErr;
@@ -1344,9 +1331,6 @@ ipcMain.handle("agent:send-chat", async (_ev, { history, userMessage, mode, rece
         studioSession.recordAgentEvent(type, data);
       } catch (err) {
         emitToUi("log:line", `[KALICILIK] Aktivite kaydedilemedi: ${err?.message || err}`);
-      }
-      if (type === "code_artifact") {
-        emitToUi("code:updated", codeStore.getState());
       }
     };
 
@@ -1441,7 +1425,6 @@ ipcMain.handle("chat:clear", async () => {
   } catch (err) {
     return { ok: false, error: err?.message || String(err) };
   }
-  emitToUi("code:updated", codeStore.getState());
   return { ok: true, chatState: studioSession.chatSnapshot() };
 });
 
@@ -1682,7 +1665,6 @@ ipcMain.handle("analysis:compare-versions", async (_ev, { oldDir = "", newDir = 
       code: markdown,
       meta: { origin: "agent", kind: "version_diff" },
     });
-    emitToUi("code:updated", codeStore.getState());
     return { ok: true, artifactId: artifact?.id || null, verdict: report.verdict, diffCount: report.changed.length };
   } catch (err) {
     return { ok: false, error: err?.message || String(err) };
@@ -1797,22 +1779,19 @@ ipcMain.handle("code:delete-artifact", async (_ev, { id = "" } = {}) => {
   } catch (err) {
     return { ok: false, error: err?.message || String(err) };
   }
-  emitToUi("code:updated", codeStore.getState());
-  return { ok: true, codeState: codeStore.getState() };
+  return { ok: true };
 });
+
+ipcMain.handle("code:get-artifact", async (_ev, itemId) => codeStore.getArtifact(itemId));
 
 ipcMain.handle("code:toggle-basket", async (_ev, itemId) => {
   codeStore.toggleBasket(itemId);
-  const state = codeStore.getState();
-  emitToUi("code:updated", state);
-  return state;
+  return { ok: true };
 });
 
 ipcMain.handle("code:add-snippet", async (_ev, snippet) => {
   codeStore.addRawSnippetToBasket(snippet);
-  const state = codeStore.getState();
-  emitToUi("code:updated", state);
-  return state;
+  return { ok: true };
 });
 
 ipcMain.handle("code:export-bundle", async (_ev, featureTitle) => {

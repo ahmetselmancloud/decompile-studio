@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// scripts/scale-benchmark.mjs — rea-core.exe ölçümü: guard ek süresi, açılış, L2 indeksi, ana iş parçacığı blokajı.
+// scripts/scale-benchmark.mjs — rea-core.exe ölçümü: guard ek süresi, açılış, L2 indeksi, bellek, ana iş parçacığı blokajı.
+// Süre ve rea-core belleği eşikleri 365 MB'lık msedge.dll ölçümüne göredir (docs/roadmap/v2.0-plan.md, 3D).
 // Kullanım: node scripts/scale-benchmark.mjs [pe-yolu]
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
@@ -78,6 +79,8 @@ try {
     inspectPeMedianMs: inspect.median,
     openMs,
     openPlusL2Ms: totalMs,
+    l2Ms: round(totalMs - openMs),
+    optimizeMs: done.optimizeMs,
     mainThreadMaxBlockMs: { open: openBlockMs, l2: l2BlockMs },
     functions: done.functionCount,
     fragments: done.fragmentCount,
@@ -88,13 +91,18 @@ try {
     pageP95Ms: page.p95,
     dbMb: round(statSync(path.join(dir, "index.db")).size / MB),
     nodeRssMb: round(process.memoryUsage().rss / MB),
+    reaCorePeakRssMb: round(done.peakRssBytes / MB), // belleğe eşlenen girdi dosyası dahil
+    reaCorePeakCommitMb: round(done.peakMemoryBytes / MB), // guard sınırının saydığı, eşlenen dosya hariç
   };
   const gates = {
     "guardOverheadMedianMs <= 50": results.guardOverheadMedianMs <= 50,
     "açılış <= 8 sn": openMs <= 8000,
+    "açılış blokajı <= 100 ms": openBlockMs <= 100,
+    "L2 <= 60 sn": results.l2Ms <= 60_000,
     "edges > 0": results.edges > 0,
     "l2 blokajı <= 100 ms": l2BlockMs <= 100,
     "nodeRssMb <= 2048": results.nodeRssMb <= 2048,
+    "reaCorePeakRssMb <= 1280": results.reaCorePeakRssMb <= 1280,
   };
   console.log(JSON.stringify({ results, gates }, null, 2));
   if (!Object.values(gates).every(Boolean)) process.exitCode = 1;
