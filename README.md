@@ -19,6 +19,8 @@ A free, open-source AI reverse engineering workbench for EXE, DLL, .NET, Android
 
 [How it works](#how-it-works) · [New in 2.0](#new-in-20) · [Numbers](#measured-not-promised) · [Workbench](#workbench) · [Features](#features) · [Quick start](#quick-start) · [Models](#models) · [Privacy](#security-and-privacy)
 
+**Türkçe:** Uygulamanın arayüzü Türkçe, sorularını Türkçe sorabilirsin. [Türkçe tanıtım →](README.tr.md)
+
 </div>
 
 <br />
@@ -111,7 +113,7 @@ Pseudocode needs [Ghidra](https://github.com/NationalSecurityAgency/ghidra); wit
 
 ### Option A: Download the release
 
-1. Download `Decompile-Studio-v2.0.0-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/decompile-studio/releases/latest) (you can verify the archive against `SHA256SUMS.txt`).
+1. Download `Decompile-Studio-v2.0.1-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/decompile-studio/releases/latest) (you can verify the archive against `SHA256SUMS.txt`).
 2. Extract the archive.
 3. Run `Decompile Studio.exe`. The build is not code-signed, so Windows SmartScreen may warn you.
 
@@ -206,7 +208,7 @@ These are guidelines from a few small tests, not a benchmark. Local models keep 
 
 Electron 45, Node.js 22.13+, a Rust analysis core (`native/rea-core`), SQLite, and the [`rea-agents`](https://github.com/morluto/rea) MCP server. Check the quality yourself with `npm test` (359 tests), `cargo test --manifest-path native/rea-core/Cargo.toml` (32 tests) and `npm run eval` (60 questions with known answers, needs `objdump`).
 
-The app is available in English and Turkish.
+The app is available in English and Turkish. It follows your Windows language until you pick one in Settings.
 
 ## License
 

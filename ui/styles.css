@@ -983,6 +983,7 @@ body[data-view="knowledge"] .graph-panel { flex-basis: 40%; }
 .diff-row.is-removed .diff-tag, .diff-stat.is-del { color: var(--danger, #f87171); }
 .diff-row.is-changed .diff-tag { color: var(--warn, #fbbf24); }
 .diff-name { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diff-size { grid-column: 2; }
 .diff-rva, .diff-size, .diff-callers { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-3); }
 .diff-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-2); }
 .diff-code-pane { flex: 1 1 180px; min-height: 120px; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-code); overflow: hidden; }

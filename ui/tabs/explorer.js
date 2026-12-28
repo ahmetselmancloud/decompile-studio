@@ -1,5 +1,5 @@
 // Hedef gezgini: sabit satır yükseklikli sanal liste. Yalnızca görünen satırlar DOM'dadır; sayfalar gerektikçe istenir.
-import { locale } from "../lib/i18n.js";
+import { locale, tr } from "../lib/i18n.js";
 import { api } from "../lib/ipc.js";
 import { goTo } from "../lib/navigation.js";
 import { state, subscribe } from "../store.js";
@@ -53,7 +53,7 @@ function rowFor(index) {
   name.className = "explorer-item-name";
   name.textContent = item.rva != null && !item.isExternal ? item.name : tag ? tag[2] : label;
   row.append(name);
-  const badge = item.rva != null && !item.isExternal ? item.rvaHex : tag?.[1];
+  const badge = item.rva != null && !item.isExternal ? item.rvaHex : tr(tag?.[1]);
   if (badge) {
     const el = document.createElement("span");
     el.className = "explorer-badge";
