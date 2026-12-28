@@ -19,6 +19,7 @@ const LIMITS = [
   "l2_not_indexed",
   "discovery_capped",
   "quarantined",
+  "dynamic_not_exercised",
 ];
 const ID = "(?:0x[0-9a-fA-F]{4,16}(?!\\w)|[A-Za-z_?@][\\w:.@?$~]{3,})";
 const EDGE_RE = new RegExp(

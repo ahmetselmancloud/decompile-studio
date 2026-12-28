@@ -18,10 +18,15 @@ const isOpen = () => !drawer.classList.contains("hidden");
 function rowHtml(x, arrow) {
   const sure = x.confidence < 1 ? `<span class="xref-tag" title="Güven">%${Math.round(x.confidence * 100)}</span>` : "";
   const lib = x.lib ? `<span class="xref-tag">${escapeHtml(x.lib)}</span>` : "";
+  const dyn = x.state === "dynamic_confirmed"
+    ? `<span class="xref-tag">dinamik (${x.observedCount || 1})</span>`
+    : x.state === "dynamic_only"
+      ? `<span class="xref-tag">yalnız dinamik</span>`
+      : "";
   return `<button type="button" class="xref-row${x.lib ? " is-library" : ""}" data-addr="${Number(x.rva)}">
     <span class="xref-arrow" aria-hidden="true">${arrow}</span>
     <span class="xref-name" data-raw-text>${escapeHtml(x.name)}</span>
-    <span class="xref-meta"><span data-raw-text>${hex(x.site || x.rva)}</span> <span>${escapeHtml(KIND[x.kind] || x.kind)}</span>${sure}${lib}</span>
+    <span class="xref-meta"><span data-raw-text>${hex(x.site || x.rva)}</span> <span>${escapeHtml(KIND[x.kind] || x.kind)}</span>${sure}${lib}${dyn}</span>
   </button>`;
 }
 

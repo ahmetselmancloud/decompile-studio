@@ -7,6 +7,7 @@ import { displayName } from "./annotationStore.js";
 import { BinaryIndexStore, DEFAULT_INDEX_DIR } from "./binaryIndexStore.js";
 import { compareBinaryIndexes, diffLineTexts, relocateDiffAnnotations } from "./binaryDiff.js";
 import { queryCrossBoundary } from "./crossBoundary.js";
+import { buildObservationPlan, detectDynamicCapabilities } from "./dynamicRunner.js";
 import { decompileTargetedWithGhidra, hasGhidraProject } from "./ghidraTargeted.js";
 import { inspectPeBinary } from "./peInspector.js";
 import { disassembleFunction, indexModuleL2, inspectPe, isReaCoreAvailable } from "./reaCoreBridge.js";
@@ -25,8 +26,8 @@ export class Workbench {
   #disasm = new Map();
   #abort = null;
 
-  constructor({ targetSession, annotations, appState = null, codeStore = null, getSettings = () => ({}), onProgress = () => {}, onChange = () => {}, decompile = decompileTargetedWithGhidra }) {
-    Object.assign(this, { targetSession, annotations, appState, codeStore, getSettings, onProgress, onChange, decompile });
+  constructor({ targetSession, annotations, dynamicStore = null, appState = null, codeStore = null, getSettings = () => ({}), onProgress = () => {}, onChange = () => {}, decompile = decompileTargetedWithGhidra }) {
+    Object.assign(this, { targetSession, annotations, dynamicStore, appState, codeStore, getSettings, onProgress, onChange, decompile });
     this.store.annotations = annotations;
   }
 
@@ -219,15 +220,24 @@ export class Workbench {
           remoteAddr: x.remoteAddr,
           addrKind: x.addrKind,
         }));
+    const dyn = this.dynamicStore && mod.quickFingerprint
+      ? this.dynamicStore.edgeSummary(mod.quickFingerprint, [
+          ...callers.map((c) => ({ srcRva: c.rva, dstRva: fnRva })),
+          ...outgoing.filter((e) => e.kind === "call_direct" || e.kind === "tail_call" || e.kind === "fn_pointer").map((e) => ({ srcRva: fnRva, dstRva: e.dstRva })),
+        ])
+      : null;
+    const dynState = new Map((dyn?.edges ?? []).map((e) => [`${e.srcRva}:${e.dstRva}`, { state: e.state, observedCount: e.observedCount }]));
+    const markDyn = (list, srcOf, dstOf) =>
+      dyn?.hasDynamicRuns ? list.map((x) => ({ ...x, ...(dynState.get(`${srcOf(x)}:${dstOf(x)}`) ?? { state: "not_exercised", observedCount: 0 }) })) : list;
     return {
       address: rva, fnRva, name: this.info({ address: fnRva }).name,
-      callers: tag(callers), callerTotal: Math.max(callers.length, this.store.countCallers(id, rva)),
-      callees: tag(unique(outgoing.filter((e) => e.kind === "call_direct" || e.kind === "tail_call" || e.kind === "fn_pointer").map((e) => row(e, "dstRva")))),
+      callers: markDyn(tag(callers), (c) => c.rva, () => fnRva), callerTotal: Math.max(callers.length, this.store.countCallers(id, rva)),
+      callees: markDyn(tag(unique(outgoing.filter((e) => e.kind === "call_direct" || e.kind === "tail_call" || e.kind === "fn_pointer").map((e) => row(e, "dstRva")))), () => fnRva, (c) => c.rva),
       imports: unique(outgoing.filter((e) => e.kind === "call_iat").map((e) => row(e, "dstRva"))),
       strings: this.store.getFunctionStrings(id, fnRva, 200).map((s) => ({ rva: s.rva, name: s.value, kind: "string_xref", confidence: 1 })),
       cross,
       coverage: this.store.getModuleCoverage(id).summaryText,
-      limitations: mod.limitations.filter((l) => XREF_LIMITS.has(l.code)).map((l) => l.message),
+      limitations: [...mod.limitations.filter((l) => XREF_LIMITS.has(l.code)).map((l) => l.message), ...(dyn?.limitations ?? []).map((l) => l.message)],
     };
   }
 
@@ -291,7 +301,31 @@ export class Workbench {
       link(x.direction === "to" ? cid : focus, x.direction === "to" ? focus : cid);
     }
     for (const n of nodes.values()) if (n.kind !== "fold" && n.kind !== "cross") n.name ||= this.store.getFunction(id, n.rva)?.name || hex(n.rva);
-    return { focus, nodes: [...nodes.values()], edges: [...edges.values()] };
+    let edgeList = [...edges.values()];
+    if (this.dynamicStore && mod.quickFingerprint) {
+      const staticNumeric = edgeList.filter((e) => typeof e.from === "number" && typeof e.to === "number").map((e) => ({ srcRva: e.from, dstRva: e.to }));
+      const dyn = this.dynamicStore.edgeSummary(mod.quickFingerprint, staticNumeric);
+      if (dyn.hasDynamicRuns) {
+        const byKey = new Map(dyn.edges.map((e) => [`${e.srcRva}>${e.dstRva}`, e]));
+        edgeList = edgeList.map((e) => {
+          const hit = byKey.get(`${e.from}>${e.to}`);
+          return hit ? { ...e, state: hit.state, observedCount: hit.observedCount } : e;
+        });
+      }
+    }
+    return { focus, nodes: [...nodes.values()], edges: edgeList };
+  }
+
+  dynamicPlan({ level = "D0", rvas = [], durationSec = 15 } = {}) {
+    const target = this.targetSession.activeTarget;
+    return buildObservationPlan({
+      level,
+      targetProcess: target?.displayName || "",
+      moduleName: target?.displayName || "",
+      rvas,
+      durationSec,
+      capabilities: detectDynamicCapabilities(),
+    });
   }
 
   /** Eski ikili dosya veya SQLite indeksini aktif hedefle karşılaştırır. */
@@ -451,4 +485,4 @@ function unique(rows) {
 }
 
 /** Arayüzün çağırabildiği yöntemler; başka ad kabul edilmez. */
-export const WORKBENCH_METHODS = new Set(["info", "resolveMany", "code", "disasm", "hex", "xrefs", "graph", "palette", "annotate", "confirm", "reject", "crossBoundary", "diff", "diffCode", "relocateDiff"]);
+export const WORKBENCH_METHODS = new Set(["info", "resolveMany", "code", "disasm", "hex", "xrefs", "graph", "palette", "annotate", "confirm", "reject", "crossBoundary", "diff", "diffCode", "relocateDiff", "dynamicPlan"]);

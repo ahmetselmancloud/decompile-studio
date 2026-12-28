@@ -111,13 +111,17 @@ function draw() {
     if (!a || !b) continue;
     const near = hover && (hover === a || hover === b);
     g.strokeStyle = g.fillStyle = near ? c["--text"] : c["--text-3"];
-    g.globalAlpha = near ? 1 : 0.55;
+    g.lineWidth = e.state === "dynamic_confirmed" ? 2.2 : 1;
+    g.setLineDash(e.state === "dynamic_only" ? [5, 3] : e.state === "not_exercised" ? [2, 3] : []);
+    g.globalAlpha = near ? 1 : e.state === "not_exercised" ? 0.32 : e.state === "dynamic_confirmed" ? 0.9 : 0.55;
     const [x1, y1, x2, y2] = scene.vertical ? [a.x, a.y + H / 2, b.x, b.y - H / 2] : [a.x + W / 2, a.y, b.x - W / 2, b.y];
     g.beginPath();
     g.moveTo(x1, y1);
     if (scene.vertical) g.bezierCurveTo(x1, y1 + 18, x2, y2 - 18, x2, y2);
     else g.bezierCurveTo(x1 + GAP_X / 2, y1, x2 - GAP_X / 2, y2, x2, y2);
     g.stroke();
+    g.setLineDash([]);
+    g.lineWidth = 1;
     g.beginPath();
     g.moveTo(x2, y2);
     if (scene.vertical) g.lineTo(x2 - 4, y2 - 6), g.lineTo(x2 + 4, y2 - 6);

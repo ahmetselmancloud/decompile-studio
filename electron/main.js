@@ -24,6 +24,7 @@ import { PlanStore, buildDefaultPlan, buildPlanPrompt, parsePlanJson } from "../
 import { ReaClientManager } from "../backend/reaClient.js";
 import { listRunningPcApps, TargetSession, unwrapReaData } from "../backend/targetResolver.js";
 import { BinaryIndexStore, DEFAULT_INDEX_DIR } from "../backend/binaryIndexStore.js";
+import { DynamicObservationStore } from "../backend/dynamicStore.js";
 import { locateReaCore } from "../backend/workerGuard.js";
 import { closeGhidraServers } from "../backend/ghidraServer.js";
 import { callees, normalizeXrefs, referencedStrings } from "../backend/xrefAnalysis.js";
@@ -127,9 +128,11 @@ const targetSession = new TargetSession(
 
 const codeStore = new CodeEvidenceStore();
 const studioSession = new StudioSession({ codeStore });
+const dynamicStore = new DynamicObservationStore(path.join(WORKSPACE_DIR, "observations.db"));
 const workbench = new Workbench({
   targetSession,
   annotations: studioSession.store.annotations,
+  dynamicStore,
   appState: studioSession.store,
   codeStore,
   getSettings: () => currentSettings,
@@ -583,6 +586,7 @@ app.on("before-quit", async (event) => {
   try {
     studioSession.close();
     binaryIndexStore.close();
+    dynamicStore.close();
   } catch {
     // ignore
   }

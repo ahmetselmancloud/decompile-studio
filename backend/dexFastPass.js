@@ -1,4 +1,5 @@
 // backend/dexFastPass.js — Multi-DEX / Hermes / Flutter AOT hızlı tarayıcı (bağımlılıksız, Node 22+)
+import { parseHermesBytecode } from "./hermesProducer.js";
 
 const HERMES_MAGIC = Buffer.from([0xc6, 0x1f, 0xbc, 0x03, 0xc1, 0x03, 0x19, 0x1f]);
 const DEX_HEADER_SIZE = 0x70;
@@ -202,6 +203,7 @@ export function inspectHermesBytecode(input) {
   if (fileLength > buf.length) {
     limitations.push(limitation("hermes_truncated", "Declared fileLength exceeds buffer", "warning"));
   }
+  const parsed = buf.length >= 68 ? parseHermesBytecode(buf, { maxStrings: 500, maxFunctions: 1000 }) : null;
   return {
     ok: true,
     format: "hermes-hbc",
@@ -209,6 +211,8 @@ export function inspectHermesBytecode(input) {
     fileLength,
     functionCount: buf.readUInt32LE(40),
     stringCount: buf.readUInt32LE(52),
+    strings: parsed?.ok ? parsed.strings : [],
+    functions: parsed?.ok ? parsed.functions : [],
     isNewArchitectureLikely: version >= 96,
     isHermesV1: version >= 97,
     limitations,

@@ -87,12 +87,14 @@ try {
     coverage: target.coverage.summaryText,
     pageP95Ms: page.p95,
     dbMb: round(statSync(path.join(dir, "index.db")).size / MB),
+    nodeRssMb: round(process.memoryUsage().rss / MB),
   };
   const gates = {
     "guardOverheadMedianMs <= 50": results.guardOverheadMedianMs <= 50,
     "açılış <= 8 sn": openMs <= 8000,
     "edges > 0": results.edges > 0,
     "l2 blokajı <= 100 ms": l2BlockMs <= 100,
+    "nodeRssMb <= 2048": results.nodeRssMb <= 2048,
   };
   console.log(JSON.stringify({ results, gates }, null, 2));
   if (!Object.values(gates).every(Boolean)) process.exitCode = 1;
