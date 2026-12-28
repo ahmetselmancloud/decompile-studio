@@ -17,7 +17,7 @@ import { linkAsarNativeXEdges, linkIl2CppXEdges } from "./crossBoundary.js";
 import { canIndexWithCore, checkDatabase, indexModuleL2, inspectPe, isReaCoreAvailable } from "./reaCoreBridge.js";
 import { discoverAsarNativeAddons } from "./jsBundleIndexer.js";
 import { extractGoPclntab, extractRustMetadata } from "./nativeSymbols.js";
-import { inspectFlutterAot, inspectHermesBytecode, mergeMultiDex } from "./dexFastPass.js";
+import { inspectFlutterAot, inspectHermesBytecode, mergeMultiDex, parseDexHeaderAndClasses } from "./dexFastPass.js";
 import { analyzeWithRizin, resolveRizinBinary } from "./rizinFast.js";
 import { extractZipEntryToFile, listZipEntries, readZipEntryBuffer } from "./zipLite.js";
 
@@ -310,7 +310,7 @@ function classifyDexClasses(allClasses, packageName) {
     } else if (DEX_SDK_PREFIXES.some((p) => lower.startsWith(p))) {
       sdkCount++;
     }
-    const simple = cls.split(".").pop() || "";
+    const simple = cls.split(/[.$]/).pop() || "";
     if (/^(?:[a-zA-Z]{1,2}|[oO0Il1]{4,}|C[0-9]{3,}[a-z]?)$/.test(simple)) {
       obfuscatedCount++;
     }
@@ -661,6 +661,7 @@ export class TargetSession {
 
     this.onProgress("Java/DEX sınıf listesi taranıyor...");
     let allClasses = [];
+    let jadxClassTotal = 0;
     // Yanlış JADX sürümünde ikinci çağrı da reddedilir; sınıf adları aşağıda DEX'ten okunur.
     if (!jadxUnusable) try {
       const clsRes = await this.rea.callTool(
@@ -671,6 +672,7 @@ export class TargetSession {
       );
       const clsInfo = unwrapReaData(clsRes) || {};
       allClasses = Array.isArray(clsInfo.matches) ? clsInfo.matches : [];
+      jadxClassTotal = clsInfo.total_classes || 0;
     } catch (clsErr) {
       const warning = jadxWarning(clsErr, settings?.jadxMcpJar);
       if (warning.code === "apk_jadx_pkg_timeout") {
@@ -1072,22 +1074,25 @@ export class TargetSession {
       }
     }
 
-    if (allClasses.length === 0 && allZipEntries.length > 0) {
+    // JADX araması yalnızca ilk sayfayı (256 sınıf) döndürür; kalan sınıflar doğrudan DEX dosyalarından okunur.
+    const dexEntries = allZipEntries.filter((e) => /(?:^|\/)classes\d*\.dex$/i.test(e.name));
+    if (dexEntries.length > 0) {
       try {
-        const dexEntries = allZipEntries
-          .filter((e) => /(?:^|\/)classes\d*\.dex$/i.test(e.name))
-          .slice(0, 12)
-          .map((e) => ({ name: e.name, buffer: readZipEntryBuffer(e.apkPath, e) }))
-          .filter((d) => d.buffer?.length);
-        if (dexEntries.length > 0) {
-          const merged = mergeMultiDex(dexEntries);
-          if (merged.ok && merged.classes.length > 0) {
-            allClasses = merged.classes;
-          }
-        }
+        const merged = mergeMultiDex(
+          dexEntries.map((e) => ({ ...parseDexHeaderAndClasses(readZipEntryBuffer(e.apkPath, e)), name: e.name })),
+        );
+        allClasses = [...new Set([...allClasses, ...merged.classes])].sort();
       } catch {
-        // fast-pass DEX fallback optional
+        // Eksik kalan liste aşağıda uyarı olarak gösterilir.
       }
+    }
+    if (allClasses.length < jadxClassTotal) {
+      warnings.push({
+        severity: "warning",
+        code: "dex_classes_partial",
+        title: "Java sınıf listesi eksik",
+        detail: `DEX dosyaları okunamadı; ${jadxClassTotal} sınıfın yalnızca ${allClasses.length} tanesi listeleniyor. Listede olmayan bir sınıfı sohbette tam adıyla isteyin.`,
+      });
     }
     if (rnBundle?.buffer) {
       const hbc = inspectHermesBytecode(rnBundle.buffer);

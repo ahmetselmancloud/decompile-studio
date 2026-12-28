@@ -5113,6 +5113,34 @@ console.log("\n[41] Faz 3 — Dev Format Uzmanları (JS Bundle, Go/Rust/RTTI, Mu
     assert.ok(merged.limitations.some((l) => l.code === "dex_class_collision"));
   });
 
+  await testAsync("APK sınıf listesi JADX'in ilk sayfasında kalmaz, tüm DEX dosyalarıyla tamamlanır", async () => {
+    const openApk = async (name, dexFiles) => {
+      const apk = path.join(TMP, name);
+      fs.writeFileSync(apk, buildSyntheticZip(Object.fromEntries(Object.entries(dexFiles).map(([n, data]) => [n, { data, deflate: true }]))));
+      const session = new TargetSession(fakeRea({
+        inspect_android_package: { summary: { package_name: "com.example.demo" } },
+        search_android_classes: { matches: ["a.a", "com.example.demo.R"], total_classes: 16, next_offset: 2 },
+        open_binary: {},
+        inspect_artifact: { entries: [] },
+        close_binary: {},
+      }));
+      return session.openLocalTarget({}, apk);
+    };
+    const dexFiles = { "classes.dex": makeSyntheticDex(["La/a;", "La/a$b;"]) };
+    for (let i = 2; i <= 14; i++) dexFiles[`classes${i}.dex`] = makeSyntheticDex([`Lcom/example/demo/Screen${i};`]);
+
+    const target = await openApk("paged.apk", dexFiles);
+    assert.equal(target.classes.length, 16);
+    assert.equal(target.classes.filter((c) => c === "a.a").length, 1);
+    assert.ok(target.explorerItems.includes("com.example.demo.Screen14"));
+    assert.ok(target.classes.includes("com.example.demo.R"), "yalnız JADX'te olan sınıf korunur");
+    assert.ok(!target.warnings.some((w) => w.code === "dex_classes_partial"));
+
+    const broken = await openApk("broken-dex.apk", { "classes.dex": Buffer.from("bozuk") });
+    assert.deepEqual(broken.classes, ["a.a", "com.example.demo.R"]);
+    assert.ok(broken.warnings.some((w) => w.code === "dex_classes_partial"));
+  });
+
   test("dexFastPass Hermes HBC V1 ve Flutter Dart AOT snapshot tespiti", () => {
     const hbc = Buffer.alloc(128);
     Buffer.from("c61fbc03c103191f", "hex").copy(hbc);

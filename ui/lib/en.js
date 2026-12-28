@@ -779,6 +779,8 @@ export const EN = {
   "Java çalıştırılabilir dosyası bulunamadı: {}": "Java executable not found: {0}",
   "Java hazır (JAVA_HOME): {}": "Java ready (JAVA_HOME): {0}",
   "Java hazır: {}": "Java ready: {0}",
+  "Java sınıf listesi eksik": "Java class list is incomplete",
+  "DEX dosyaları okunamadı; {} sınıfın yalnızca {} tanesi listeleniyor. Listede olmayan bir sınıfı sohbette tam adıyla isteyin.": "DEX files could not be read; only {1} of {0} classes are listed. Ask for a class that is not listed by its full name in chat.",
   "Java sınıf isimlerinin %{}'i kısa/karartılmış ({} sınıf). İsimler anlamsız görünüyorsa metin sabitlerinden (strings) veya referanslardan ilerleyin.": "{0}% of Java class names are short/obfuscated ({1} classes). If the names look meaningless, work from string constants (strings) or references.",
   "Java yolu tanımlı değil (JAVA_HOME boş).": "No Java path is defined (JAVA_HOME is empty).",
   "JAVA_HOME Java çalıştırılabilir dosyası içermiyor: {}": "JAVA_HOME does not contain a Java executable: {0}",
