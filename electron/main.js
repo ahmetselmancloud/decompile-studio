@@ -18,10 +18,12 @@ import { LlamaManager } from "../backend/llamaManager.js";
 import { listCliModels } from "../backend/cliBridge.js";
 import { revealInvisible, wrapUntrustedData } from "../backend/contextGuard.js";
 import { buildRebuildSpecPrompt, isEvidenceAllowedInCleanRoom, runRebuildWithCli, writeSpecFile } from "../backend/rebuildEngine.js";
+import { buildSpecIr, LEGAL_SEPARATION_NOTICE, writeSpecBundle } from "../backend/specIr.js";
+import { runCleanRoomRebuild } from "../backend/cleanRoomBuilder.js";
 import { PlanStore, buildDefaultPlan, buildPlanPrompt, parsePlanJson } from "../backend/investigationPlan.js";
 import { ReaClientManager } from "../backend/reaClient.js";
 import { listRunningPcApps, TargetSession, unwrapReaData } from "../backend/targetResolver.js";
-import { BinaryIndexStore } from "../backend/binaryIndexStore.js";
+import { BinaryIndexStore, DEFAULT_INDEX_DIR } from "../backend/binaryIndexStore.js";
 import { locateReaCore } from "../backend/workerGuard.js";
 import { closeGhidraServers } from "../backend/ghidraServer.js";
 import { callees, normalizeXrefs, referencedStrings } from "../backend/xrefAnalysis.js";
@@ -946,9 +948,19 @@ ipcMain.handle("rebuild:generate-spec", async (_ev, { outputDir, userGoal = "", 
 
   const specText = String(completion?.content || "").trim();
   if (!specText) throw new Error("Model boş SPEC.md döndürdü.");
+  const specIr = buildSpecIr({
+    projectName: project?.name || target?.displayName || "Decompile Studio Rebuild",
+    analysisMode,
+    targetStack,
+    userGoal,
+    evidenceList: evidenceState?.evidence || [],
+    observations: obsState?.rows || [],
+    claims: evidenceState?.claims || [],
+  });
+  const { irPath } = writeSpecBundle(outputDir, specIr);
   const { specPath } = writeSpecFile(outputDir, specText);
-  emitToUi("rebuild:log", `[SPEC] Yazıldı: ${specPath} (${specText.length} karakter)`);
-  return { ok: true, specPath, specContent: specText, analysisMode };
+  emitToUi("rebuild:log", `[SPEC] Yazıldı: ${specPath} + ${irPath} (${specIr.specs.length} SPEC maddesi)`);
+  return { ok: true, specPath, irPath, specIr, specContent: specText, analysisMode, legalNotice: LEGAL_SEPARATION_NOTICE };
 });
 
 ipcMain.handle("rebuild:start", async (_ev, { outputDir, specPath, userGoal = "", targetStack = "electron" } = {}) => {
@@ -965,6 +977,36 @@ ipcMain.handle("rebuild:start", async (_ev, { outputDir, specPath, userGoal = ""
   const analysisMode = currentSettings.analysisMode || "deep";
   emitToUi("rebuild:log", `[BUILD] Yeniden inşa başlatıldı (${targetStack}, ${analysisMode})...`);
   try {
+    if (analysisMode === "clean-room") {
+      const irFile = path.join(outputDir, "spec-ir.json");
+      const project = studioSession.ensureProject();
+      const evidenceState = studioSession.evidenceSnapshot();
+      const obsState = studioSession.observationSnapshot();
+      const specIr = fs.existsSync(irFile)
+        ? JSON.parse(fs.readFileSync(irFile, "utf8"))
+        : buildSpecIr({
+            projectName: project?.name || targetSession.activeTarget?.displayName || "Clean Room Rebuild",
+            analysisMode: "clean-room",
+            targetStack,
+            userGoal,
+            evidenceList: evidenceState?.evidence || [],
+            observations: obsState?.rows || [],
+            claims: evidenceState?.claims || [],
+          });
+      const forbiddenRoots = [targetSession.activeTarget?.path, WORKSPACE_DIR, DEFAULT_INDEX_DIR].filter(Boolean);
+      const result = await runCleanRoomRebuild({
+        buildDir: outputDir,
+        specIr,
+        forbiddenRoots,
+        targetStack,
+        userGoal,
+        settings: currentSettings,
+        signal: activeRebuildAbort.signal,
+        onLog: (line) => emitToUi("rebuild:log", line),
+      });
+      emitToUi("rebuild:log", `[BUILD] Clean Room tamamlandı (hedef erişimi: ${result.audit.targetAccessCount}) -> ${result.buildDir}`);
+      return result;
+    }
     const result = await runRebuildWithCli({
       settings: currentSettings,
       outputDir,

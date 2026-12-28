@@ -20,6 +20,7 @@ import { initLocalGraph } from "./tabs/localGraph.js";
 import { initObservationsTab } from "./tabs/observations.js";
 import { initPalette } from "./tabs/palette.js";
 import { initPrivacy } from "./tabs/privacy.js";
+import { renderRebuildMatrix, resetRebuildMatrix } from "./tabs/rebuildMatrix.js";
 import { initQuestionsTab } from "./tabs/questions.js";
 import { initTimelineTab } from "./tabs/timeline.js";
 import { initXrefDrawer, openXrefs } from "./tabs/xrefDrawer.js";
@@ -2939,6 +2940,7 @@ api.onEvent("rebuild:log", (line) => appendRebuildLog(line));
 
 els.btnRebuildOpen?.addEventListener("click", () => {
   syncAnalysisModeUi(state.settings?.analysisMode || "deep");
+  resetRebuildMatrix();
   els.rebuildModal?.classList.remove("hidden");
 });
 
@@ -2988,11 +2990,12 @@ els.btnRebuildStart?.addEventListener("click", async () => {
   els.btnRebuildStart.disabled = true;
   els.btnRebuildAbort?.classList.remove("hidden");
   try {
-    await api.startRebuild({
+    const res = await api.startRebuild({
       outputDir,
       userGoal: els.rebuildGoal?.value.trim() || "",
       targetStack: els.rebuildStack?.value || "electron",
     });
+    if (res?.audit || res?.matrix || res?.specGaps?.length) renderRebuildMatrix(res);
   } catch (err) {
     appendRebuildLog(`[HATA] ${err?.message || String(err)}`);
   } finally {
