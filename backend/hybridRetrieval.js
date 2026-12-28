@@ -1,6 +1,8 @@
 // backend/hybridRetrieval.js
 // Hibrit retrieval: sorgu genişletme → paralel kanallar → RRF → hub cezalı 2-hop graf genişletme.
 
+import { crossBoundaryNeighbors } from "./crossBoundary.js";
+
 const RRF_K = 60;
 const MAX_TERMS = 16;
 const SEED_COUNT = 15;
@@ -267,12 +269,17 @@ export async function hybridRetrieve({
     }))
     .sort((a, b) => b.score - a.score || a.rva - b.rva);
 
+  const crossNeighbors = typeof indexStore.listXEdges === "function" && seedRvas.length
+    ? await guard("crossBoundary", () => crossBoundaryNeighbors(indexStore, moduleId, seedRvas, { limit: 30 }), [])
+    : [];
+
   return {
     ok: true,
     query,
     terms,
     candidates: ranked.slice(0, Math.max(0, limit)),
     totalCandidates: ranked.length,
+    ...(crossNeighbors.length ? { crossNeighbors } : {}),
     coverage,
     limitations,
   };

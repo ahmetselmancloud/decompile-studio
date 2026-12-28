@@ -1,5 +1,6 @@
 import { readdirSync, statSync } from "node:fs";
 import path from "node:path";
+import { linkSuiteXEdges } from "./crossBoundary.js";
 import { inspectPeBinary } from "./peInspector.js";
 import { canIndexWithCore, indexModuleL2, inspectPe } from "./reaCoreBridge.js";
 
@@ -306,12 +307,16 @@ export async function indexNativeSuite({
       indexStore.replaceLinksBatch(mod.moduleId, [...(bySource.get(mod.moduleId) ?? []), ...exportLinks]);
     }
   }
+  const xedges = typeof indexStore.replaceXEdgesBatch === "function"
+    ? linkSuiteXEdges(indexStore, data, allLinks)
+    : { linkedModules: 0, totalEdges: 0 };
   onProgress({ phase: "resolve", done: data.length, total: data.length });
 
   return {
     ok: true,
     dirPath,
     links,
+    xedges,
     ipcHints: data.flatMap(findIpcHints),
     limitations,
     modules: data.map((m) => ({

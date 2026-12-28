@@ -965,3 +965,31 @@ body[data-view="knowledge"] .graph-panel { flex-basis: 40%; }
 .palette-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
 .audit-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; max-height: 180px; overflow: auto; }
 .audit-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; font-size: 12px; color: var(--text-2); }
+
+.diff-panel { display: flex; flex-direction: column; gap: 8px; }
+.diff-toolbar { flex-wrap: wrap; align-items: center; gap: 6px; }
+.diff-target-label { font-size: 11.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diff-status { font-size: 11.5px; color: var(--text-2); min-height: 16px; }
+.diff-status.is-error { color: var(--danger); }
+.diff-filters { display: flex; flex-wrap: wrap; gap: 5px; }
+.diff-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; font-size: 11px; color: var(--text-2); background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 999px; cursor: pointer; }
+.diff-pill:hover, .diff-pill.is-active { color: var(--text); border-color: var(--border-strong); background: var(--bg-active); }
+.diff-list { flex: 1 1 180px; min-height: 120px; overflow: auto; display: flex; flex-direction: column; gap: 3px; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px; background: var(--bg-code); }
+.diff-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline; width: 100%; padding: 5px 7px; text-align: left; color: var(--text); background: none; border: 0; border-radius: var(--radius-sm); cursor: pointer; font-size: 11.5px; }
+.diff-row:hover { background: var(--bg-hover); }
+.diff-row.is-active { background: var(--bg-active); box-shadow: inset 2px 0 0 var(--text-2); }
+.diff-tag { font-size: 10.5px; padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--text-2); text-align: center; }
+.diff-row.is-added .diff-tag, .diff-stat.is-add { color: var(--ok, #4ade80); }
+.diff-row.is-removed .diff-tag, .diff-stat.is-del { color: var(--danger, #f87171); }
+.diff-row.is-changed .diff-tag { color: var(--warn, #fbbf24); }
+.diff-name { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diff-rva, .diff-size, .diff-callers { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-3); }
+.diff-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-2); }
+.diff-code-pane { flex: 1 1 180px; min-height: 120px; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-code); overflow: hidden; }
+.diff-code-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); font-family: var(--font-mono); font-size: 11.5px; color: var(--text); min-height: 28px; }
+.diff-code-body { flex: 1; overflow: auto; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5; }
+.diff-line { display: grid; grid-template-columns: 36px 36px 14px minmax(0, 1fr); gap: 6px; padding: 0 8px; white-space: pre; }
+.diff-line.is-add { background: rgba(74, 222, 128, 0.12); }
+.diff-line.is-del { background: rgba(248, 113, 113, 0.12); }
+.diff-ln, .diff-sign { color: var(--text-3); text-align: right; user-select: none; }
+.diff-empty { padding: 14px; text-align: center; font-size: 12px; color: var(--text-2); }

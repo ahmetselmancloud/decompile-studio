@@ -13,6 +13,7 @@ import { computeQuickFingerprint, hasClrHeader, inspectPeBinary } from "./peInsp
 import { isNativeAot } from "./dotnetInspector.js";
 import { runIndexJob } from "./indexWorker.js";
 import { discoverSuiteBinaries, indexNativeSuite } from "./suiteIndexer.js";
+import { linkAsarNativeXEdges, linkIl2CppXEdges } from "./crossBoundary.js";
 import { canIndexWithCore, checkDatabase, indexModuleL2, inspectPe, isReaCoreAvailable } from "./reaCoreBridge.js";
 import { discoverAsarNativeAddons } from "./jsBundleIndexer.js";
 import { extractGoPclntab, extractRustMetadata } from "./nativeSymbols.js";
@@ -1228,7 +1229,38 @@ export class TargetSession {
       nativeAddons,
       warnings,
     };
+    if (nativeAddons.length > 0) this._linkAsarAddonsInBackground(this.activeTarget);
     return this.activeTarget;
+  }
+
+  _linkAsarAddonsInBackground(target) {
+    Promise.resolve().then(async () => {
+      try {
+        const key = crypto.createHash("sha256").update(path.resolve(target.path).toLowerCase()).digest("hex").slice(0, 16);
+        const store = await this._openIndexStore(`asar-${key}`);
+        if (this.activeTarget !== target) return;
+        const jsMod = store.upsertModule({
+          path: target.path, displayName: target.displayName, format: "asar", arch: "js", addrKind: "js_offset",
+        });
+        const nativeMods = [];
+        for (const addon of target.nativeAddons.slice(0, 40)) {
+          const pe = addon.path && fs.existsSync(addon.path) ? await inspectPeBinary(addon.path).catch(() => null) : null;
+          const saved = store.upsertModule({
+            path: addon.path || `${target.path}!${addon.name}`, displayName: addon.name, format: "pe", arch: pe?.arch || "x64",
+          });
+          nativeMods.push({
+            moduleId: saved.id,
+            name: addon.name,
+            exports: (pe?.exports || []).map((e) => ({ name: e.name, rva: e.rvaNum || 0 })),
+          });
+        }
+        const jsRefs = nativeMods.map((m, idx) => ({ srcAddr: idx + 1, addonName: m.name, symbol: null, file: target.displayName }));
+        linkAsarNativeXEdges(store, jsMod.id, nativeMods, jsRefs);
+        target.indexModuleId = jsMod.id;
+      } catch {
+        // ASAR .node xedges arka plan bağlaması opsiyonel
+      }
+    });
   }
 
   async openManaged(settings, detected) {
@@ -1702,6 +1734,25 @@ export class TargetSession {
       goInfo,
       rustInfo,
     };
+    if (il2cppIndex?.ok && indexModuleId && this.binaryIndexStore) {
+      try {
+        const managedMod = this.binaryIndexStore.upsertModule({
+          path: `${detected.path}!il2cpp`, displayName: `${path.basename(detected.path)} (IL2CPP)`, format: "il2cpp", arch: "il2cpp", addrKind: "il_token",
+        });
+        const methods = [];
+        let token = 0x06000001;
+        for (const [rva, labels] of il2cppIndex.rvaToMethods) {
+          if (methods.length >= 100_000) break;
+          for (const label of labels) {
+            const dot = label.lastIndexOf(".");
+            methods.push({ methodToken: token++, className: dot > 0 ? label.slice(0, dot) : "", name: dot > 0 ? label.slice(dot + 1) : label, rva });
+          }
+        }
+        if (methods.length) linkIl2CppXEdges(this.binaryIndexStore, managedMod.id, indexModuleId, methods);
+      } catch {
+        // IL2CPP xedges bağlaması opsiyonel
+      }
+    }
     this.startBackgroundL2Scan(this.activeTarget, indexJob);
     return this.activeTarget;
   }

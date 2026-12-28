@@ -268,6 +268,7 @@
           <button type="button" class="tab" data-code-tab="evidence" title="Doğrulanmış kaynaklar, iddialar, OCR kayıtları ve çelişkiler">Kanıt <span id="evidenceCount" class="count">0</span></button>
           <button type="button" class="tab" data-code-tab="observations" title="Ekran veya tur bazlı manuel veri gözlem tablosu">Gözlem <span id="observationCount" class="count">0</span></button>
           <button type="button" class="tab" data-code-tab="questions" title="Araştırma takip soruları ve kanıt eşleşmeleri">Sorular <span id="questionCount" class="count">0</span></button>
+          <button type="button" class="tab" data-code-tab="diff" title="İki sürüm arasında fonksiyon bazlı ikili fark ve satır karşılaştırması">Fark <span id="diffCount" class="count">0</span></button>
         </div>
         <div id="inspectorTabHint" class="inspector-tab-hint">Decompile edilen veya seçilen tüm kod parçaları burada toplanır.</div>
 
@@ -483,6 +484,29 @@
             <button id="btnSeedQuestions" class="btn btn-outline btn-sm" type="button">Şablon (10)</button>
           </div>
           <div id="questionsList" class="questions-list"></div>
+        </section>
+
+        <section id="diffPanel" class="evidence-panel diff-panel hidden">
+          <div class="evidence-toolbar diff-toolbar">
+            <button id="btnDiffPickOld" class="btn btn-primary btn-sm" type="button">Eski Sürüm Seç</button>
+            <button id="btnDiffRelocate" class="btn btn-outline btn-sm" type="button" disabled>Notları Taşı</button>
+            <span id="diffTargetLabel" class="diff-target-label">Eski sürüm seçilmedi</span>
+          </div>
+          <div id="diffStatus" class="diff-status" role="status"></div>
+          <div id="diffFilters" class="diff-filters"></div>
+          <div class="diff-search-row">
+            <input id="diffSearch" class="text-input" type="search" placeholder="Fonksiyon veya RVA ara…" autocomplete="off" spellcheck="false" />
+          </div>
+          <div id="diffList" class="diff-list"></div>
+          <div id="diffPager" class="diff-pager">
+            <button id="btnDiffPrev" class="btn btn-outline btn-xs" type="button" disabled>Önceki</button>
+            <span id="diffPageInfo" class="diff-page-info"></span>
+            <button id="btnDiffNext" class="btn btn-outline btn-xs" type="button" disabled>Sonraki</button>
+          </div>
+          <div class="diff-code-pane">
+            <div id="diffCodeHead" class="diff-code-head"></div>
+            <div id="diffCodeBody" class="diff-code-body"></div>
+          </div>
         </section>
       </aside>
     </main>

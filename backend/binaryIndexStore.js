@@ -70,6 +70,7 @@ function toExplorerItem(row) {
     name: row.name,
     nameSource: row.name_source,
     ...(row.lib_match && { lib: parseJson(row.lib_match, null) }),
+    ...(row.body_hash && { bodyHash: row.body_hash }),
     isExternal,
     displayLabel: isExternal
       ? `[Harici DLL] ${row.name} (EXTERNAL:${row.name.replace("::", "!")})`

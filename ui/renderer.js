@@ -14,6 +14,7 @@ import { initNavigation, goTo, linkify, canNavigate, resetTrail } from "./lib/na
 import { initAdbTab } from "./tabs/adb.js";
 import { initCodeViewer, paintCode } from "./tabs/codeViewer.js";
 import { initConflictsTab } from "./tabs/conflicts.js";
+import { initDiffView, resetDiffView } from "./tabs/diffView.js";
 import { initExplorer, resetExplorer } from "./tabs/explorer.js";
 import { initLocalGraph } from "./tabs/localGraph.js";
 import { initObservationsTab } from "./tabs/observations.js";
@@ -73,6 +74,7 @@ const els = {
   evidenceCount: document.getElementById("evidenceCount"),
   observationPanel: document.getElementById("observationPanel"),
   questionPanel: document.getElementById("questionPanel"),
+  diffPanel: document.getElementById("diffPanel"),
   codeItemsList: document.getElementById("codeItemsList"),
   codeViewer: document.querySelector(".code-viewer"),
   evidencePanel: document.getElementById("evidencePanel"),
@@ -370,6 +372,7 @@ function renderActiveTarget(target) {
     els.explorerSearch.classList.add("hidden");
     els.targetActionsRow?.classList.add("hidden");
     resetExplorer();
+    resetDiffView();
     return;
   }
 
@@ -381,6 +384,7 @@ function renderActiveTarget(target) {
   els.targetActionsRow?.classList.toggle("hidden", !showDeepBtn);
   els.explorerSearch.classList.remove("hidden");
   resetExplorer();
+  resetDiffView();
 }
 
 async function handleInspectDirect(item) {
@@ -417,7 +421,8 @@ function syncCodeTabVisibility() {
   const evidenceMode = state.activeCodeTab === "evidence";
   const observationMode = state.activeCodeTab === "observations";
   const questionMode = state.activeCodeTab === "questions";
-  const panelMode = evidenceMode || observationMode || questionMode;
+  const diffMode = state.activeCodeTab === "diff";
+  const panelMode = evidenceMode || observationMode || questionMode || diffMode;
   const knowledgeSplit = document.querySelector(".knowledge-split");
   if (knowledgeSplit) knowledgeSplit.classList.toggle("hidden", panelMode);
   if (els.codeItemsList) els.codeItemsList.classList.toggle("hidden", panelMode);
@@ -425,6 +430,7 @@ function syncCodeTabVisibility() {
   if (els.evidencePanel) els.evidencePanel.classList.toggle("hidden", !evidenceMode);
   if (els.observationPanel) els.observationPanel.classList.toggle("hidden", !observationMode);
   if (els.questionPanel) els.questionPanel.classList.toggle("hidden", !questionMode);
+  if (els.diffPanel) els.diffPanel.classList.toggle("hidden", !diffMode);
   if (els.btnExportBasket) els.btnExportBasket.classList.toggle("hidden", panelMode);
 }
 
@@ -578,6 +584,7 @@ initExplorer({ onInspect: handleInspectDirect });
 initCodeViewer();
 initXrefDrawer();
 initLocalGraph();
+initDiffView();
 initPalette({ onInspect: handleInspectDirect });
 initPrivacy();
 
@@ -3374,6 +3381,7 @@ refreshInvestigationPlan();
     evidence: "Doğrulanmış web/ekran/kod kanıtları, sayısal iddialar ve çelişki takibi.",
     observations: "Tur veya ekran bazlı kendi sütunlarınla tuttuğun manuel gözlem tablosu.",
     questions: "Araştırma sırasında cevaplanacak açık sorular ve bağlı kanıtlar.",
+    diff: "Eski ve yeni ikili sürümleri fonksiyon bazında karşılaştırır ve notları taşır.",
   };
   function syncTabHint(tabName) {
     const el = $("#inspectorTabHint");

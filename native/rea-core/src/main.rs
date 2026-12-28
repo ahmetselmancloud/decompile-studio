@@ -1,3 +1,4 @@
+mod diff;
 mod disasm;
 mod guard;
 mod index;
@@ -13,7 +14,8 @@ const USAGE: &str = "rea-core guard --memory-mb <N> --timeout-ms <N> [--cwd <dir
 rea-core inspect-pe <path> [--max-functions <N>]
 rea-core index-l2 <path> --db <sqlite> --module-id <id> [--max-code-mb <N>] [--max-strings <N>] [--stage l1|l2] [--chunk-kb <N>] [--lib-db <sqlite>]
 rea-core check-db <sqlite>
-rea-core disasm <path> --rva <hex> [--size <bytes>]";
+rea-core disasm <path> --rva <hex> [--size <bytes>]
+rea-core diff <old-db> --new-db <new-db> [--old-module <id>] [--new-module <id>] [--limit <N>]";
 
 struct Args {
     path: String,
@@ -70,6 +72,20 @@ fn dispatch(command: &str, argv: &[String]) -> Result<(), String> {
         "check-db" => {
             let a = Args::parse(argv, &[])?;
             println!("{}", json!({ "ok": true, "intact": index::quick_check(&a.path) }));
+        }
+        "diff" => {
+            let a = Args::parse(argv, &["--new-db", "--old-module", "--new-module", "--limit"])?;
+            let new_db = a.flags.get("--new-db").ok_or("--new-db gerekli")?.clone();
+            println!(
+                "{}",
+                diff::run(&diff::Options {
+                    new_db,
+                    old_module: a.number("--old-module")?.map(|n| n as i64),
+                    new_module: a.number("--new-module")?.map(|n| n as i64),
+                    limit: a.number("--limit")?.map_or(500, |n| n as usize),
+                    old_db: a.path,
+                })?
+            );
         }
         _ => return Err(USAGE.into()),
     }

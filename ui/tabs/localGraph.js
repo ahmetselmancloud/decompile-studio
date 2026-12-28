@@ -129,12 +129,12 @@ function draw() {
   g.textBaseline = "middle";
   for (const n of scene.nodes) {
     const focus = n.kind === "focus" || (scene.vertical && n.rva === current()?.rva);
-    const dim = Boolean(n.lib) || n.kind === "import";
+    const dim = Boolean(n.lib) || n.kind === "import" || n.kind === "cross";
     g.beginPath();
     g.roundRect(n.x - W / 2, n.y - H / 2, W, H, n.kind === "fold" ? H / 2 : 5);
     g.fillStyle = focus ? c["--accent-ink"] : c["--bg-elevated"];
     g.fill();
-    g.setLineDash(dim ? [3, 3] : []);
+    g.setLineDash(n.kind === "cross" ? [5, 3] : dim ? [3, 3] : []);
     g.strokeStyle = n === hover ? c["--text"] : c["--border-strong"];
     g.stroke();
     g.setLineDash([]);
@@ -225,6 +225,7 @@ export function initLocalGraph() {
     drag = null;
     if (!node) return;
     if (node.kind === "fold") openXrefs(node.rva);
+    else if (node.kind === "cross") openXrefs(state.currentInfo?.fnRva);
     else if (scene.vertical) setState({ currentAddress: node.rva });
     else goTo(node.rva);
   });

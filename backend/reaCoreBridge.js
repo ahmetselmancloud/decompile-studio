@@ -45,6 +45,14 @@ export async function checkDatabase(dbPath) {
   return (await runJson(["check-db", dbPath], { timeoutMs: 120_000 })).intact !== false;
 }
 
+/** İki analiz veritabanı arasında fonksiyon düzeyinde fark (exact/moved/changed/added/removed). */
+export async function diffIndexes({ oldDb, newDb, oldModule = null, newModule = null, limit = 500, signal = null } = {}) {
+  const args = ["diff", oldDb, "--new-db", newDb, "--limit", String(limit)];
+  if (oldModule != null) args.push("--old-module", String(oldModule));
+  if (newModule != null) args.push("--new-module", String(newModule));
+  return await runJson(args, { timeoutMs: 120_000, signal });
+}
+
 /** L1 (gerekirse) + L2 indeksini doğrudan SQLite'a yazar; onEvent NDJSON olaylarını alır. `stage: "l1"` L1'de durur. */
 export async function indexModuleL2({
   filePath,

@@ -1,11 +1,15 @@
 // Arayüzün adres bazlı görünümleri (kod, assembly, hex, XREF, yerel grafik, arama paleti, ad ve notlar)
 // tek yerden beslenir. Adres her yerde RVA'dır; .NET'te metot belirteci.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { displayName } from "./annotationStore.js";
+import { BinaryIndexStore, DEFAULT_INDEX_DIR } from "./binaryIndexStore.js";
+import { compareBinaryIndexes, diffLineTexts, relocateDiffAnnotations } from "./binaryDiff.js";
+import { queryCrossBoundary } from "./crossBoundary.js";
 import { decompileTargetedWithGhidra, hasGhidraProject } from "./ghidraTargeted.js";
-import { disassembleFunction, isReaCoreAvailable } from "./reaCoreBridge.js";
-import { crossModule } from "./tools/native.js";
+import { inspectPeBinary } from "./peInspector.js";
+import { disassembleFunction, indexModuleL2, inspectPe, isReaCoreAvailable } from "./reaCoreBridge.js";
 
 const AUTO_IMPORT_MAX_BYTES = 64 * 1024 ** 2;
 const HUB_CALLERS = 12;
@@ -201,17 +205,36 @@ export class Workbench {
     const callers = unique(incoming.map((e) => row(e, "srcRva")));
     const libs = this.store.getLibMatches(id, [...callers.map((c) => c.rva), ...outgoing.map((e) => e.dstRva)]);
     const tag = (list) => list.map((x) => ({ ...x, lib: libs.get(x.rva)?.lib ?? null }));
-    const links = this.store.getFunction(id, fnRva)?.isExternal ? {} : crossModule(this.store, id, fnRva);
+    const cross = this.store.getFunction(id, fnRva)?.isExternal
+      ? []
+      : queryCrossBoundary(this.store, id, fnRva, { limit: 100 }).map((x) => ({
+          direction: x.direction,
+          kind: x.kind,
+          confidence: x.confidence,
+          evidence: x.evidence,
+          module: x.displayName,
+          address: x.remoteAddr ? hex(x.remoteAddr) : "",
+          name: x.functionName || "",
+          remoteModuleId: x.remoteModuleId,
+          remoteAddr: x.remoteAddr,
+          addrKind: x.addrKind,
+        }));
     return {
       address: rva, fnRva, name: this.info({ address: fnRva }).name,
       callers: tag(callers), callerTotal: Math.max(callers.length, this.store.countCallers(id, rva)),
       callees: tag(unique(outgoing.filter((e) => e.kind === "call_direct" || e.kind === "tail_call" || e.kind === "fn_pointer").map((e) => row(e, "dstRva")))),
       imports: unique(outgoing.filter((e) => e.kind === "call_iat").map((e) => row(e, "dstRva"))),
       strings: this.store.getFunctionStrings(id, fnRva, 200).map((s) => ({ rva: s.rva, name: s.value, kind: "string_xref", confidence: 1 })),
-      cross: links.cross_module ?? [],
+      cross,
       coverage: this.store.getModuleCoverage(id).summaryText,
       limitations: mod.limitations.filter((l) => XREF_LIMITS.has(l.code)).map((l) => l.message),
     };
+  }
+
+  crossBoundary({ address = null, limit = 100 } = {}) {
+    const { mod, id } = this.#module();
+    const addr = address == null ? null : this.#owner(mod, this.#rva(id, address));
+    return queryCrossBoundary(this.store, id, addr, { limit });
   }
 
   /** Odak fonksiyonun 1–2 adımlık çevresi. Kalabalık taraf tek düğümde toplanır; kütüphane düğümleri açılmaz. */
@@ -256,8 +279,92 @@ export class Workbench {
       for (const [rva, m] of libs) nodes.get(rva).lib = m.lib;
       frontier = next.filter((rva) => !libs.has(rva));
     }
-    for (const n of nodes.values()) if (n.kind !== "fold") n.name ||= this.store.getFunction(id, n.rva)?.name || hex(n.rva);
+    for (const x of queryCrossBoundary(this.store, id, focus, { limit: 8 })) {
+      if (nodes.size >= cap) break;
+      const cid = `cross:${x.direction}:${x.remoteModuleId}:${x.remoteAddr}:${x.kind}`;
+      if (nodes.has(cid)) continue;
+      const label = [x.displayName, x.functionName || (x.remoteAddr ? hex(x.remoteAddr) : x.kind)].filter(Boolean).join("!");
+      nodes.set(cid, {
+        id: cid, rva: x.remoteAddr, level: x.direction === "to" ? -1 : 1,
+        kind: "cross", edgeKind: x.kind, module: x.displayName, confidence: x.confidence, name: label,
+      });
+      link(x.direction === "to" ? cid : focus, x.direction === "to" ? focus : cid);
+    }
+    for (const n of nodes.values()) if (n.kind !== "fold" && n.kind !== "cross") n.name ||= this.store.getFunction(id, n.rva)?.name || hex(n.rva);
     return { focus, nodes: [...nodes.values()], edges: [...edges.values()] };
+  }
+
+  /** Eski ikili dosya veya SQLite indeksini aktif hedefle karşılaştırır. */
+  async diff({ otherPath = "", oldDb = null, newDb = null, oldModuleId = null, newModuleId = null, limit = 500 } = {}) {
+    if (oldDb && newDb) {
+      return await compareBinaryIndexes({ oldDb, newDb, oldModuleId, newModuleId, limit });
+    }
+    const { target, id } = this.#module();
+    const other = String(otherPath || "").trim();
+    if (!other || !fs.existsSync(other)) throw new Error("Karşılaştırılacak eski dosya bulunamadı.");
+    const resolvedNewDb = this.store.dbPath;
+    if (!resolvedNewDb || resolvedNewDb === ":memory:") throw new Error("Aktif hedefin disk indeksi hazır değil.");
+
+    let resolvedOldDb = other;
+    if (!/\.db$/i.test(other)) {
+      const key = crypto.createHash("sha256").update(path.resolve(other).toLowerCase()).digest("hex").slice(0, 16);
+      resolvedOldDb = path.join(DEFAULT_INDEX_DIR, `diff-${key}.db`);
+      const tempStore = new BinaryIndexStore({ dbPath: resolvedOldDb });
+      try {
+        const useCore = isReaCoreAvailable();
+        const info = useCore ? await inspectPe(other, { maxFunctions: 0 }) : await inspectPeBinary(other, { extractStrings: true });
+        if (!info || info.ok === false) throw new Error(info?.reason || "Eski dosya PE olarak okunamadı.");
+        const stat = fs.statSync(other);
+        const saved = tempStore.upsertModule({
+          path: other, displayName: path.basename(other), format: "pe", arch: info.arch ?? "unknown",
+          is64: info.is64, imageBase: info.imageBaseHex || String(info.imageBase),
+          fileSize: stat.size, mtimeMs: stat.mtimeMs, quickFingerprint: info.quickFingerprint,
+          packedLikely: Boolean(info.packedLikely), pdataCoverage: info.pdataStats?.coverageRatio ?? 0,
+          limitations: info.limitations ?? [],
+        });
+        if (!saved.reused) {
+          if (useCore) {
+            const res = await indexModuleL2({ filePath: other, dbPath: resolvedOldDb, moduleId: saved.id, stage: "l2" });
+            if (!res.ok) throw new Error(res.reason || "Eski dosya indekslenemedi.");
+          } else {
+            tempStore.replaceFunctionsBatch(saved.id, info.functions ?? []);
+            if (info.strings?.length) tempStore.replaceStringsBatch(saved.id, info.strings);
+          }
+        }
+      } finally {
+        tempStore.close();
+      }
+    }
+    const report = await compareBinaryIndexes({
+      oldDb: resolvedOldDb, newDb: resolvedNewDb, oldModuleId, newModuleId: newModuleId ?? id, limit,
+    });
+    return { ...report, oldPath: /\.db$/i.test(other) ? null : other, newPath: target.path };
+  }
+
+  /** İki sürüm arasındaki fonksiyon assembly veya metin satır farkını üretir. */
+  async diffCode({ oldPath = null, oldRva = null, newRva = null, oldCode = null, newCode = null } = {}) {
+    if (oldCode != null || newCode != null) {
+      return { ok: true, mode: "text", ...diffLineTexts(oldCode ?? "", newCode ?? "") };
+    }
+    const { target, mod, id } = this.#module();
+    if (mod.format !== "pe" || !/^x(?:64|86)/i.test(mod.arch) || !isReaCoreAvailable()) {
+      return { ok: false, reason: "Satır bazlı assembly farkı yalnızca x86/x64 Windows dosyalarında desteklenir." };
+    }
+    const formatAsm = (res) => (res?.ok ? (res.instructions || []).map((i) => `${i.mnemonic} ${i.operands}`.trimEnd()).join("\n") : "");
+    const oldText = oldPath && oldRva != null && fs.existsSync(oldPath)
+      ? formatAsm(await disassembleFunction(oldPath, Number(oldRva)))
+      : "";
+    const newText = newRva != null
+      ? formatAsm(await disassembleFunction(target.path, Number(newRva), { size: this.store.getFunction(id, Number(newRva))?.size || null }))
+      : "";
+    if (!oldText && !newText) return { ok: false, reason: "Seçili fonksiyon için assembly üretilemedi." };
+    return { ok: true, mode: "disasm", ...diffLineTexts(oldText, newText) };
+  }
+
+  async relocateDiff({ oldFingerprint, newFingerprint, diffReport } = {}) {
+    const result = await relocateDiffAnnotations({ annotations: this.annotations, oldFingerprint, newFingerprint, diffReport });
+    if (result.moved > 0) this.onChange();
+    return result;
   }
 
   /** Ctrl+P: adres, fonksiyon, metin ve notlarda birlikte arar. */
@@ -344,4 +451,4 @@ function unique(rows) {
 }
 
 /** Arayüzün çağırabildiği yöntemler; başka ad kabul edilmez. */
-export const WORKBENCH_METHODS = new Set(["info", "resolveMany", "code", "disasm", "hex", "xrefs", "graph", "palette", "annotate", "confirm", "reject"]);
+export const WORKBENCH_METHODS = new Set(["info", "resolveMany", "code", "disasm", "hex", "xrefs", "graph", "palette", "annotate", "confirm", "reject", "crossBoundary", "diff", "diffCode", "relocateDiff"]);

@@ -9,7 +9,7 @@ const drawer = document.getElementById("xrefDrawer");
 const title = document.getElementById("xrefTitle");
 const body = document.getElementById("xrefBody");
 
-const KIND = { call_direct: "çağrı", tail_call: "kuyruk çağrısı", call_iat: "içe aktarma", string_xref: "metin", fn_pointer: "işaretçi", indirect_unknown: "dolaylı", leaf_candidate: "aday", pinvoke: "P/Invoke", jni_static: "JNI" };
+const KIND = { call_direct: "çağrı", tail_call: "kuyruk çağrısı", call_iat: "içe aktarma", string_xref: "metin", fn_pointer: "işaretçi", indirect_unknown: "dolaylı", leaf_candidate: "aday", pinvoke: "P/Invoke", jni_static: "JNI", cross_import: "modül arası", delay_import: "gecikmeli", api_set: "API Set", napi_addon: "N-API", il2cpp_method: "IL2CPP" };
 let shownFor = null;
 let seq = 0;
 
@@ -34,9 +34,12 @@ function section(name, rows, arrow, total = rows.length) {
 function crossHtml(rows) {
   if (!rows.length) return "";
   const items = rows.map(
-    (x) => `<div class="xref-row is-static"><span class="xref-arrow" aria-hidden="true">${x.direction === "from" ? "→" : "←"}</span>
+    (x) => {
+      const sure = x.confidence != null && x.confidence < 1 ? `<span class="xref-tag" title="Güven">%${Math.round(x.confidence * 100)}</span>` : "";
+      return `<div class="xref-row is-static"><span class="xref-arrow" aria-hidden="true">${x.direction === "from" ? "→" : "←"}</span>
       <span class="xref-name" data-raw-text>${escapeHtml(x.name || x.evidence?.symbol || x.address)}</span>
-      <span class="xref-meta"><span data-raw-text>${escapeHtml(x.module || "")}</span> <span>${escapeHtml(KIND[x.kind] || x.kind)}</span></span></div>`,
+      <span class="xref-meta"><span data-raw-text>${escapeHtml(x.module || "")}</span> <span>${escapeHtml(KIND[x.kind] || x.kind)}</span>${sure}</span></div>`;
+    },
   );
   return `<section><h4><span>Diğer modüller</span> <span class="count">${rows.length}</span></h4>${items.join("")}</section>`;
 }
