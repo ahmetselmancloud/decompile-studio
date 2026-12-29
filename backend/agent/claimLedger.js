@@ -241,7 +241,7 @@ export function parseBlindVerdicts(text, { claims, cards }) {
   const out = new Map();
   for (const v of findJson(text, (x) => Array.isArray(x?.verdicts))?.verdicts ?? []) {
     if (!known.has(v?.id) || out.has(v.id)) continue;
-    const evidence = String(v.evidence ?? "");
+    const evidence = String(v.evidence ?? "").replace(/^\s*kart\s+/i, ""); // modeller "Kart k1" diye de yazıyor
     const quote = typeof v.quote === "string" ? v.quote : "";
     const q = squash(quote);
     const grounded = q.length >= 6 && byId.get(evidence)?.includes(q);
