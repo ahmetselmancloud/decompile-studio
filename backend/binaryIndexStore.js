@@ -1253,6 +1253,13 @@ export class BinaryIndexStore {
     ).all(moduleId, pat, pat, safeLimit);
   }
 
+  /** Dosyanın dışarıdan kullandığı bütün işlevler; `iatRva` çağıranları bulmak içindir. */
+  listImports(moduleId) {
+    return this.#stmt(
+      "SELECT target_module AS targetModule, symbol_name AS symbolName, iat_rva AS iatRva FROM links WHERE module_id = ? AND direction = 'import' ORDER BY id",
+    ).all(moduleId);
+  }
+
   getStringXrefCallers(moduleId, stringRvas = [], limit = 5000) {
     const rvas = [...new Set((stringRvas || []).map((v) => Number(v)).filter(Number.isFinite))].slice(0, 400);
     if (rvas.length === 0) return [];

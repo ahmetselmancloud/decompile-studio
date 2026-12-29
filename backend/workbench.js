@@ -1,3 +1,4 @@
+import { buildFirstLook } from "./firstLook.js";
 // Arayüzün adres bazlı görünümleri (kod, assembly, hex, XREF, yerel grafik, arama paleti, ad ve notlar)
 // tek yerden beslenir. Adres her yerde RVA'dır; .NET'te metot belirteci.
 import crypto from "node:crypto";
@@ -89,6 +90,13 @@ export class Workbench {
       notes: this.annotations.list(fp).filter((a) => a.kind === "note" && a.rva >= fnRva && a.rva < end),
       proposals: ann.proposals,
     };
+  }
+
+  /** Basit modun ilk ekranı: model kullanılmadan, yalnızca indeksten. */
+  firstLook() {
+    const target = this.targetSession.activeTarget;
+    if (target?.kind !== "native" || !target.indexModuleId) return { state: "unsupported", rows: [], companions: [], closed: null };
+    return buildFirstLook(this.store, target.indexModuleId, target.path);
   }
 
   /** Metindeki aday sözcüklerden bu hedefte karşılığı olanlar: { sözcük: rva }. */
@@ -503,4 +511,4 @@ function unique(rows) {
 }
 
 /** Arayüzün çağırabildiği yöntemler; başka ad kabul edilmez. */
-export const WORKBENCH_METHODS = new Set(["info", "resolveMany", "code", "disasm", "hex", "xrefs", "graph", "palette", "annotate", "confirm", "reject", "crossBoundary", "diff", "diffCode", "relocateDiff", "dynamicPlan"]);
+export const WORKBENCH_METHODS = new Set(["info", "resolveMany", "code", "disasm", "hex", "xrefs", "graph", "palette", "annotate", "confirm", "reject", "crossBoundary", "diff", "diffCode", "relocateDiff", "dynamicPlan", "firstLook"]);
