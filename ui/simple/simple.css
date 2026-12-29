@@ -19,14 +19,12 @@ body[data-ui-mode="simple"] .engine-status-wrap { display: none; }
 .simple-drop.is-over { background: var(--bg-active); border-color: var(--text-2); }
 .simple-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 16px; }
 .simple-list, .simple-rows { display: grid; gap: 8px; margin: 14px 0 24px; }
-.simple-item, .simple-row { display: flex; align-items: center; gap: 14px; width: 100%; box-sizing: border-box; padding: 14px 16px; text-align: left; font: inherit; color: inherit; background: var(--bg-surface); border: 1px solid var(--border); border-left: 3px solid var(--border-strong); border-radius: var(--radius-md); }
+.simple-item, .simple-row { display: flex; align-items: center; gap: 14px; width: 100%; box-sizing: border-box; padding: 14px 16px; text-align: left; font: inherit; color: inherit; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .simple-item { flex-direction: column; align-items: flex-start; gap: 2px; }
 .simple-item span, .simple-row-main span { color: var(--text-2); font-size: 14px; overflow-wrap: anywhere; }
 .simple-row-main { flex: 1; display: grid; gap: 2px; }
 button.simple-item:hover, button.simple-row:hover { background: var(--bg-control-hover); }
 button.simple-item:focus-visible, button.simple-row:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-.simple-row.tone-found { border-left-color: var(--ok); }
-.simple-row.tone-unsure { border-left-color: var(--warn); border-left-style: dashed; }
 .simple-link { font-size: 14px; text-decoration: underline; white-space: nowrap; }
 .simple-box { margin: 18px 0; padding: 16px 18px; background: var(--bg-elevated); border: 1px solid var(--warn); border-radius: var(--radius-md); }
 .simple-box p { margin: 6px 0 0; }

@@ -8,11 +8,11 @@ const look = (rows, extra = {}) => ({ state: "ready", closed: null, companions: 
 
 test("bulunan, bulunamayan ve emin olunmayan satırlar farklı söylenir", () => {
   const { rows } = lookView(look([row("internet", "yes", 2), row("files", "no"), row("startup", "trace"), row("programs", "unsure")]));
-  assert.deepEqual(rows.map((r) => [r.tone, r.title, r.canOpen]), [
-    ["found", "İnternete bağlanabiliyor", true],
-    ["clear", "Dosya sildiğini veya taşıdığını görmedik", false],
-    ["unsure", "Açılışta çalışma: izi var, emin değiliz", false],
-    ["unsure", "Başka programlar: göremedik", false],
+  assert.deepEqual(rows.map((r) => [r.title, r.canOpen]), [
+    ["İnternete bağlanabiliyor", true],
+    ["Dosya sildiğini veya taşıdığını görmedik", false],
+    ["Açılışta çalışma: izi var, emin değiliz", false],
+    ["Başka programlar: göremedik", false],
   ]);
 });
 

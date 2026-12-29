@@ -56,8 +56,8 @@ function render() {
     .map((r) => {
       const body = `<span class="simple-row-main"><strong>${r.title}</strong><span>${r.sub}</span></span>`;
       return r.canOpen
-        ? `<button type="button" class="simple-row tone-${r.tone}" data-row="${r.id}">${body}<span class="simple-link">Kanıtı gör</span></button>`
-        : `<div class="simple-row tone-${r.tone}">${body}</div>`;
+        ? `<button type="button" class="simple-row" data-row="${r.id}">${body}<span class="simple-link">Kanıtı gör</span></button>`
+        : `<div class="simple-row">${body}</div>`;
     })
     .join("");
   for (const el of $("simpleLookRows").querySelectorAll("[data-row]")) el.addEventListener("click", () => openEvidence(el.dataset.row));

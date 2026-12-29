@@ -34,12 +34,11 @@ export function lookView(look) {
   }
   const startsPrograms = look.rows.some((r) => r.id === "programs" && r.verdict === "yes");
   const context = { companions: look.companions.length, startsPrograms };
-  const tone = { yes: "found", no: "clear", trace: "unsure", unsure: "unsure" };
   return {
     title: look.closed ? "İçinin büyük kısmı kapalı" : "Bu program neler yapabiliyor?",
     note: look.closed ? "Yalnızca bir bölümünü okuyabildik." : look.rows.some((r) => r.evidence.length) ? "Dosyanın içinde bunlara baktık. Merak ettiğine tıkla." : "Dosyanın içinde bunlara baktık.",
     box: look.closed ? CLOSED[look.closed] : null,
-    rows: look.rows.map((row) => ({ id: row.id, tone: tone[row.verdict], canOpen: row.evidence.length > 0, ...rowView(row, context) })),
+    rows: look.rows.map((row) => ({ id: row.id, canOpen: row.evidence.length > 0, ...rowView(row, context) })),
   };
 }
 
