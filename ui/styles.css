@@ -923,7 +923,7 @@ body[data-view="knowledge"] .evidence-columns { grid-template-columns: 1fr 1fr; 
 .code-viewer-pre code { position: relative; }
 .line-mark { position: absolute; left: 0; min-width: 100%; background: var(--bg-active); box-shadow: inset 2px 0 0 var(--text-2); pointer-events: none; }
 .viewer-asm { flex: 1 1 0; min-height: 90px; overflow: auto; padding: 8px 0; background: var(--bg-code); font-family: var(--font-mono); font-size: 12px; line-height: 1.6; border-top: 1px solid var(--border); }
-.asm-row { display: flex; gap: 14px; padding: 0 14px; white-space: pre; width: max-content; min-width: 100%; cursor: default; content-visibility: auto; contain-intrinsic-height: auto 19px; }
+.asm-row { display: flex; gap: 14px; padding: 0 14px; white-space: pre; width: max-content; min-width: 100%; cursor: default; content-visibility: auto; contain-intrinsic-height: auto 19px; scroll-margin-block: 57px; }
 .asm-row:hover { background: var(--bg-hover); }
 .asm-row.is-related { background: var(--bg-hover); }
 .asm-row.is-current { background: var(--bg-active); box-shadow: inset 2px 0 0 var(--text-2); }
