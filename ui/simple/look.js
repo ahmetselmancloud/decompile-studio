@@ -26,6 +26,7 @@ async function renderEvidence() {
   const mine = ++seq;
   $("simpleEvidence").hidden = false;
   $("simpleEvidenceText").textContent = evidenceSentence(item);
+  $("simpleEvidenceLabel").textContent = item.module ? "Kullandığı işlev:" : "Kodda geçen kayıt adı:";
   $("simpleEvidenceSymbol").textContent = item.symbol.startsWith("#") ? `${item.module} ${item.symbol}` : item.symbol;
   $("simpleEvidenceCount").textContent = evidence.length > 1 ? `${index + 1} / ${evidence.length}` : "";
   $("btnSimpleNextEvidence").hidden = evidence.length < 2;

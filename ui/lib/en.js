@@ -1765,6 +1765,7 @@ export const EN = {
   "Başka program aç": "Open another program",
   "Bu liste yapay zekâ kullanılmadan, doğrudan dosyadan okundu.": "This list was read directly from the file, without using AI.",
   "Kullandığı işlev:": "Function it uses:",
+  "Kodda geçen kayıt adı:": "Registry name in the code:",
   "Sonraki yer": "Next place",
   "Bu yeri Uzman modda aç": "Open this place in Expert mode",
   "Bu dosyayı açamadık. Program dosyası olmayabilir veya bozuk olabilir.": "We could not open this file. It may not be a program, or it may be damaged.",

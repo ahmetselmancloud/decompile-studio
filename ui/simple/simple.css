@@ -37,3 +37,4 @@ button.simple-item:focus-visible, button.simple-row:focus-visible { outline: 2px
 @media (max-width: 880px) {
   .simple-evidence { flex: 1 1 100%; border-left: 0; border-top: 1px solid var(--border); }
 }
+#simpleEvidenceSymbol { overflow-wrap: anywhere; }
