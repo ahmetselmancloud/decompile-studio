@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setLanguage, tr } from "../../ui/lib/i18n.js";
 import { evidenceSentence, lookView } from "../../ui/simple/texts.js";
 
 const row = (id, verdict, total = 0) => ({ id, verdict, total, trace: null, evidence: Array.from({ length: total }, () => ({ symbol: "x" })) });
@@ -31,6 +32,18 @@ test("hiçbir metin programı güvenli veya zararlı ilan etmez", () => {
   const all = ["yes", "no", "trace", "unsure"].flatMap((v) => ["internet", "files", "startup", "programs"].map((id) => row(id, v, v === "yes" ? 1 : 0)));
   const texts = JSON.stringify([null, "packed", "dotnet_host", "go"].map((closed) => lookView(look(all, { closed }))));
   assert.doesNotMatch(texts, /güvenli|zararl|tehlike|virüs/i);
+});
+
+test("ilk bakışın bütün metinleri İngilizceye çevrilir", () => {
+  const rows = ["yes", "no", "trace", "unsure"].flatMap((v) => ["internet", "files", "startup", "programs"].map((id) => row(id, v, v === "yes" ? 2 : 0)));
+  const views = [...[null, "packed", "dotnet_host", "go"].map((closed) => look(rows, { closed })), look([]), { state: "scanning" }, { state: "unsupported" }].map(lookView);
+  const texts = views.flatMap((v) => [v.title, v.note, v.box?.title, v.box?.text, ...v.rows.flatMap((r) => [r.title, r.sub])]).filter(Boolean);
+  setLanguage("en");
+  try {
+    assert.deepEqual([...new Set(texts)].filter((text) => tr(text) === text), []);
+  } finally {
+    setLanguage("tr");
+  }
 });
 
 test("tarama sürerken ve desteklenmeyen türde satır yoktur; kanıt cümlesi işleve göre değişir", () => {

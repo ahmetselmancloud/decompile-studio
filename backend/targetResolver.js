@@ -115,6 +115,7 @@ export async function listRunningPcApps() {
       pid: item.Id,
       name: item.ProcessName,
       title: item.MainWindowTitle || item.ProcessName,
+      hasWindow: Boolean(item.MainWindowTitle),
       path: item.Path,
     });
   }

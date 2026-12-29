@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("reaStudio", {
   // Settings & System
@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld("reaStudio", {
   pickFolder: () => ipcRenderer.invoke("dialog:pick-folder"),
 
   // PC Targets
+  pathForFile: (file) => webUtils.getPathForFile(file),
+  listRecentTargets: () => ipcRenderer.invoke("target:list-recent"),
   listRunningApps: () => ipcRenderer.invoke("target:list-running-apps"),
   openLocalTarget: (targetPath) => ipcRenderer.invoke("target:open-local", targetPath),
   runDeepGhidra: () => ipcRenderer.invoke("target:run-ghidra"),

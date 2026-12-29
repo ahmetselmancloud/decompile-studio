@@ -65,7 +65,7 @@ test("başlangıç kaydı metni onu kullanan fonksiyonla birlikte kanıttır", (
   });
   const row = buildFirstLook(store, id, "").rows.find((r) => r.id === "startup");
   assert.equal(row.verdict, "yes");
-  assert.equal(row.evidence[0].fnRva, 0x1000);
+  assert.deepEqual([row.evidence[0].fnRva, row.evidence[0].siteRva], [0x1000, 0x1020]);
 });
 
 test("paketli, .NET başlatıcısı ve Go programında 'yok' yerine 'göremedik' denir", () => {

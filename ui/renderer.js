@@ -24,6 +24,7 @@ import { initPrivacy } from "./tabs/privacy.js";
 import { renderRebuildMatrix, resetRebuildMatrix } from "./tabs/rebuildMatrix.js";
 import { initQuestionsTab } from "./tabs/questions.js";
 import { initTimelineTab } from "./tabs/timeline.js";
+import { applyUiMode, initSimple } from "./simple/shell.js";
 import { initXrefDrawer, openXrefs } from "./tabs/xrefDrawer.js";
 
 setLanguage(new URLSearchParams(location.search).get("lang"));
@@ -589,6 +590,7 @@ initLocalGraph();
 initDiffView();
 initPalette({ onInspect: handleInspectDirect });
 initPrivacy();
+initSimple({ openTarget: openLocalTargetPath });
 
 function populateClaimEvidencePicker() {
   if (!els.claimEvidencePicker) return;
@@ -1038,14 +1040,19 @@ if (els.btnSaveAnnotation) {
 
 // PC Actions
 async function openLocalTargetPath(targetPath) {
-  if (!targetPath) return;
+  if (!targetPath) return { ok: false };
   showTargetProgress("Hedef analiz ediliyor, lütfen bekleyin...");
   try {
     const target = await api.openLocalTarget(targetPath);
     renderActiveTarget(target);
     showTargetProgress("");
+    return { ok: true };
   } catch (err) {
-    showTargetProgress(`Hedef açılamadı: ${err?.message || err}`);
+    const error = err?.message || String(err);
+    showTargetProgress(`Hedef açılamadı: ${error}`);
+    // Arka uç eski hedefi kapatmış olabilir; ekranda açıkmış gibi kalmasın.
+    if (state.activeTarget && !(await api.getInitState()).activeTarget) renderActiveTarget(null);
+    return { ok: false };
   }
 }
 
@@ -2884,6 +2891,7 @@ async function init() {
   applyThreadState(initData.chatState);
   await loadChatSnapshot(initData.chatState);
 
+  applyUiMode(initData.settings?.uiMode);
   // Uygulama açılışında REA MCP ve yapılandırılmış model motorunu başlat.
   api.startEngines().catch((err) => {
     appendLog(`[Başlatma] Motor başlatılamadı: ${err?.message || String(err)}`);

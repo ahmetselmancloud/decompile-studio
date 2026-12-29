@@ -173,6 +173,7 @@ export function detectEnvironmentDefaults() {
     decompileCacheMaxMb: 2048, // cache.db tavanı; aşılınca en eski kullanılanlar silinir
     language: "", // "" (sistem dili) | "tr" | "en"
     uiTheme: "dark", // "dark" | "light" | "warm"
+    uiMode: "expert", // "expert" | "simple"
     uiScale: 1, // yazı boyutu: arayüzün tamamı ölçeklenir
     externalProviderPreset: "custom",
     externalBaseUrl: "http://127.0.0.1:1234/v1",

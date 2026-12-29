@@ -1,0 +1,39 @@
+/* Basit mod. Renkler yalnızca tema değişkenlerinden gelir. */
+.simple { flex: 1; min-height: 0; overflow: auto; background: var(--bg-shell); color: var(--text); font-size: 16px; line-height: 1.55; }
+.simple[hidden], .simple [hidden] { display: none !important; }
+body[data-ui-mode="simple"] .workspace-shell,
+body[data-ui-mode="simple"] #btnToggleLeftPanel,
+body[data-ui-mode="simple"] #btnToggleInspector,
+body[data-ui-mode="simple"] #btnAnalysisModeToggle,
+body[data-ui-mode="simple"] .engine-status-wrap { display: none; }
+.simple h1 { margin: 0 0 6px; font-size: 28px; line-height: 1.25; font-weight: 600; outline: none; }
+.simple h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.simple-muted { color: var(--text-2); }
+.simple-page { width: min(720px, 100%); margin: 0 auto; padding: 40px 24px; box-sizing: border-box; }
+.simple-split { display: flex; flex-wrap: wrap; min-height: 100%; }
+.simple-split > .simple-page { flex: 1 1 480px; max-width: 720px; }
+.simple-evidence { flex: 0 1 400px; min-width: 300px; padding: 40px 24px; box-sizing: border-box; background: var(--bg-surface); border-left: 1px solid var(--border); }
+.simple-target { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+.simple-target > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.simple-drop { margin: 24px 0; padding: 36px 24px; text-align: center; background: var(--bg-surface); border: 1.5px dashed var(--border-strong); border-radius: var(--radius-lg); }
+.simple-drop.is-over { background: var(--bg-active); border-color: var(--text-2); }
+.simple-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 16px; }
+.simple-list, .simple-rows { display: grid; gap: 8px; margin: 14px 0 24px; }
+.simple-item, .simple-row { display: flex; align-items: center; gap: 14px; width: 100%; box-sizing: border-box; padding: 14px 16px; text-align: left; font: inherit; color: inherit; background: var(--bg-surface); border: 1px solid var(--border); border-left: 3px solid var(--border-strong); border-radius: var(--radius-md); }
+.simple-item { flex-direction: column; align-items: flex-start; gap: 2px; }
+.simple-item span, .simple-row-main span { color: var(--text-2); font-size: 14px; overflow-wrap: anywhere; }
+.simple-row-main { flex: 1; display: grid; gap: 2px; }
+button.simple-item:hover, button.simple-row:hover { background: var(--bg-control-hover); }
+button.simple-item:focus-visible, button.simple-row:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.simple-row.tone-found { border-left-color: var(--ok); }
+.simple-row.tone-unsure { border-left-color: var(--warn); border-left-style: dashed; }
+.simple-link { font-size: 14px; text-decoration: underline; white-space: nowrap; }
+.simple-box { margin: 18px 0; padding: 16px 18px; background: var(--bg-elevated); border: 1px solid var(--warn); border-radius: var(--radius-md); }
+.simple-box p { margin: 6px 0 0; }
+.simple-code { margin: 14px 0; padding: 12px 0; overflow-x: auto; font-family: var(--font-mono); font-size: 13px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.simple-code:empty { display: none; }
+.simple-code-line { padding: 2px 14px; white-space: pre; }
+.simple-code-line.is-hit { background: var(--bg-active); box-shadow: inset 3px 0 0 var(--ok); }
+@media (max-width: 880px) {
+  .simple-evidence { flex: 1 1 100%; border-left: 0; border-top: 1px solid var(--border); }
+}

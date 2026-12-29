@@ -53,9 +53,10 @@ export function buildFirstLook(store, moduleId, filePath) {
       if (edge) evidence.push({ fnRva: edge.srcRva, siteRva: edge.siteRva, name: edge.name || "", symbol: hit.symbolName, module: hit.targetModule });
     }
     if (ability.text) {
-      const found = store.searchStrings({ moduleId, query: ability.text, limit: 20 }).items;
-      for (const x of store.getStringXrefCallers(moduleId, found.map((s) => s.rva), 20)) {
-        evidence.push({ fnRva: x.srcRva, siteRva: null, name: x.fnName, symbol: found.find((s) => s.rva === x.strRva)?.value ?? ability.text, module: null });
+      for (const s of store.searchStrings({ moduleId, query: ability.text, limit: 20 }).items) {
+        for (const e of store.listEdges(moduleId, s.rva, { limit: 20 })) {
+          evidence.push({ fnRva: e.srcRva, siteRva: e.siteRva, name: e.name || "", symbol: s.value, module: null });
+        }
       }
     }
     const trace = hits[0]?.symbolName ?? ability.names.flatMap((name) => exactStrings(store, moduleId, name))[0]?.value ?? null;

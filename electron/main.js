@@ -786,6 +786,14 @@ ipcMain.handle("target:open-local", async (_ev, targetPath) => {
   return summarizeTargetForUi(target);
 });
 
+ipcMain.handle("target:list-recent", async () =>
+  studioSession.store
+    .listProjects()
+    .filter((p) => p.targetPath && fs.existsSync(p.targetPath))
+    .slice(0, 5)
+    .map((p) => ({ name: p.name, path: p.targetPath })),
+);
+
 ipcMain.handle("target:run-ghidra", async () => {
   const target = await targetSession.runDeepGhidraAnalysis(currentSettings);
   return summarizeTargetForUi(target);
