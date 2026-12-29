@@ -5605,7 +5605,7 @@ await testAsync("ui/store abonelikleri birleştirir; yeni arayüz modülleri 400
   assert.equal(state.currentAddress, "0x1000");
   assert.equal(runs, 1);
 
-  const files = ["store.js", ...["lib", "tabs"].flatMap((d) => fs.readdirSync(path.join(ROOT, "ui", d)).map((f) => `${d}/${f}`))];
+  const files = ["store.js", ...["lib", "tabs", "simple"].flatMap((d) => fs.readdirSync(path.join(ROOT, "ui", d)).filter((f) => f.endsWith(".js")).map((f) => `${d}/${f}`))];
   const owner = new Map();
   for (const file of files) {
     const src = fs.readFileSync(path.join(ROOT, "ui", file), "utf8");
@@ -5623,7 +5623,7 @@ await testAsync("ui/store abonelikleri birleştirir; yeni arayüz modülleri 400
 console.log("\n[43] İngilizce arayüz");
 
 test("ekrana çıkabilen her Türkçe metnin İngilizcesi var ve yer tutucuları tam", () => {
-  const files = ["ui", "ui/lib", "ui/tabs", "electron", "config", "backend", "backend/agent", "backend/tools"].flatMap((dir) =>
+  const files = ["ui", "ui/lib", "ui/tabs", "ui/simple", "electron", "config", "backend", "backend/agent", "backend/tools"].flatMap((dir) =>
     fs.readdirSync(path.join(ROOT, dir)).filter((f) => /\.(?:js|html)$/.test(f) && !/^(?:en|i18n)\.js$/.test(f)).map((f) => `${dir}/${f}`),
   );
   const missing = files.flatMap((file) =>
