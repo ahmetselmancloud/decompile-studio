@@ -8,7 +8,7 @@
 
 **Tech Stack:** Electron 45, Node 24 ESM, `node:sqlite`, `rea-core.exe`, çatısız HTML/CSS/JS, `node:test`.
 
-> **Durum: uygulandı (2026-12-29, `feat/basit-mod`).** Güncel kod depodadır; aşağıdaki bloklar ilk hâlidir. Pencerede denerken eklenenler: açılamayan dosyada sade hata cümlesi ve eski hedefin temizlenmesi, açık programlarda yalnızca penceresi olanlar (`hasWindow`), dar pencerede tam genişlikte kanıt paneli, başlangıç kaydı kanıtında satır işareti, bütün ilk bakış metinlerinin İngilizcesini denetleyen test.
+> **Durum: uygulandı (2026-12-29, v2.0.5).** Güncel kod depodadır; aşağıdaki bloklar ilk hâlidir. Pencerede denerken eklenenler: açılamayan dosyada sade hata cümlesi ve eski hedefin temizlenmesi, açık programlarda yalnızca penceresi olanlar (`hasWindow`), dar pencerede tam genişlikte kanıt paneli, başlangıç kaydı kanıtında satır işareti, bütün ilk bakış metinlerinin İngilizcesini denetleyen test.
 
 **Tasarım:** [basit-mod-tasarim.md](./basit-mod-tasarim.md)
 
@@ -20,7 +20,7 @@
 - Renkler yalnızca tema değişkenlerinden gelir; koyu, açık ve sıcak temada okunur.
 - Hiçbir metin programı "güvenli" veya "zararlı" ilan etmez.
 - Kullanıcının açık `llama-server` / Strata süreçleri kapatılmaz. `config/user-settings.json`, `.env*` ve anahtarlar alt modele verilmez.
-- Commit iletileri `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>` satırıyla biter. Push yalnızca Selman isteyince yapılır.
+- Commit iletileri `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>` satırıyla biter. Push yalnızca kullanıcı isteyince yapılır.
 
 ## Bu plandaki kodun durumu
 
@@ -946,7 +946,7 @@ git commit -m "feat(simple): add the Basit mode shell, home and first-look scree
 - Consumes: önceki görevlerin tamamı
 - Produces: elle doğrulanmış 1. aşama
 
-Uygulama ayrı bir veri klasörüyle açılır (`REA_STUDIO_DATA_DIR`), böylece Selman'ın ayarlarına ve projelerine dokunulmaz.
+Uygulama ayrı bir veri klasörüyle açılır (`REA_STUDIO_DATA_DIR`), böylece kullanıcının ayarlarına ve projelerine dokunulmaz.
 
 - [ ] **Step 1: Mod geçişi.** Uygulama Uzman modda açılıyor. "Basit" seçilince giriş ekranı geliyor, kapatıp açınca seçim korunuyor. Uzman moda dönünce sohbet ve panel yerinde.
 - [ ] **Step 2: Program açma.** Dosya seçerek, sürükleyip bırakarak, açık programlardan ve son baktıklarından birer program aç. Pencerenin boş yerine dosya bırakınca sayfa değişmiyor. Bozuk bir dosyada anlaşılır hata görünüyor ve giriş ekranına dönülüyor.

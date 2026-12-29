@@ -25,6 +25,7 @@
 ## Neler yapabilirsin?
 
 - **Türkçe soru sor.** "Bu program ayarlarını nereye kaydediyor?" gibi. Yapay zekâ kodu inceler, cevabı Türkçe yazar.
+- **Kod bilmiyorsan Basit modu kullan (2.0.5 ile geldi).** Üst çubukta **Basit**'i seçip programı pencereye bırak. İnternete bağlanabiliyor mu, dosya silebiliyor mu, Windows ile başlayabiliyor mu, başka program çalıştırabiliyor mu sorularına sade cümlelerle ve kanıtıyla cevap verir. Yapay zekâ modeli gerekmez.
 - **Cevabı kontrol et.** Cevaptaki adres, sayı ve adlar okunan kodla karşılaştırılır; kodda bulunmayan bilgi "doğrulanamadı" diye işaretlenir. Bir adrese tıklayınca ilgili satır açılır.
 - **İki sürümü karşılaştır.** Bir programın yeni sürümünde neyin değiştiğini gör, notlarını yeni sürüme taşı.
 - **Büyük dosyalarla çalış.** 365 MB'lık `msedge.dll` dosyasındaki 828 bin fonksiyon yaklaşık 5 saniyede listelendi.

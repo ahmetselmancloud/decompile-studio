@@ -1,6 +1,6 @@
 # Basit Mod: Tasarım
 
-**Durum:** 1. aşama (ilk bakış) uygulandı (2026-12-29, `feat/basit-mod`). 2. ve 3. aşama başlamadı.
+**Durum:** 1. aşama (ilk bakış) uygulandı (2026-12-29, v2.0.5). 2. ve 3. aşama başlamadı.
 **Taslak:** https://claude.ai/artifact/FcJe9XrNDfiNqRNtZUDS8T (özel bağlantı)
 **1. aşamanın planı:** [basit-mod-plan.md](./basit-mod-plan.md)
 

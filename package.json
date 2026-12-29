@@ -1,7 +1,7 @@
 {
   "name": "decompile-studio",
   "productName": "Decompile Studio",
-  "version": "2.0.1",
+  "version": "2.0.5",
   "license": "MIT",
   "description": "Windows desktop reverse-engineering, Clean Room & Rebuild studio with 3-tier fast analysis (PE/Rizin/Ghidra), REA MCP, and local GGUF / Cloud API / CLI LLM support",
   "main": "electron/main.js",

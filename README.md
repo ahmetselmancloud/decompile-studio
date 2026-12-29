@@ -11,13 +11,13 @@ A free, open-source AI reverse engineering workbench for EXE, DLL, .NET, Android
 <p>
   <a href="https://github.com/ahmetselmancloud/decompile-studio/releases/latest"><img src="https://img.shields.io/github/v/release/ahmetselmancloud/decompile-studio?style=flat-square&color=27272c&label=release" alt="Latest release" /></a>
   <img src="https://img.shields.io/badge/Windows-x64-27272c?style=flat-square" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/tests-359%20passing-27272c?style=flat-square" alt="359 passing tests" />
+  <img src="https://img.shields.io/badge/tests-374%20passing-27272c?style=flat-square" alt="374 passing tests" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-27272c?style=flat-square" alt="MIT License" /></a>
 </p>
 
 ### [**Download for Windows**](https://github.com/ahmetselmancloud/decompile-studio/releases/latest)
 
-[How it works](#how-it-works) · [New in 2.0](#new-in-20) · [Numbers](#measured-not-promised) · [Workbench](#workbench) · [Features](#features) · [Quick start](#quick-start) · [Models](#models) · [Privacy](#security-and-privacy)
+[How it works](#how-it-works) · [Simple mode](#simple-mode) · [New in 2.0](#new-in-20) · [Numbers](#measured-not-promised) · [Workbench](#workbench) · [Features](#features) · [Quick start](#quick-start) · [Models](#models) · [Privacy](#security-and-privacy)
 
 **Türkçe:** Uygulamanın arayüzü Türkçe, sorularını Türkçe sorabilirsin. [Türkçe tanıtım →](README.tr.md)
 
@@ -47,6 +47,20 @@ The check has a limit: it shows that a number or name really appears in the code
   <img src="docs/assets/screenshot-answer.png" alt="A finished answer that gives an address for each step, next to the matching line of pseudocode" width="100%" />
 </p>
 
+## Simple mode
+
+**New in 2.0.5.** Can't read code? Switch to **Simple** in the title bar and drop a program on the window. The app reads the file, without running it, and answers four questions in plain sentences: can it connect to the internet, delete or move files, start together with Windows, and run other programs?
+
+<p align="center">
+  <img src="docs/assets/screenshot-simple.png" alt="Simple mode on curl.exe: it can connect to the internet and delete or move files, and the evidence panel marks the MoveFileExW call in the code" width="100%" />
+</p>
+
+- **Every finding has its evidence.** Click it to see the line of code, or open the same place in Expert mode.
+- **No AI model needed.** The list comes straight from the file.
+- **It says so when it cannot tell.** If most of the file is packed, or the program is written in Go or is a .NET launcher, the answer is "we could not tell" instead of "no".
+
+It shows what a program is able to do, not whether it is safe. It covers programs compiled for Windows; asking questions still happens in Expert mode, which stays the default.
+
 ## New in 2.0
 
 **See what really changed between two versions of a program.** Pick the old file, and Decompile Studio matches the functions of both versions, even when they moved or have no names. Open any of them to read the change line by line. No source code or debug symbols needed.
@@ -72,7 +86,7 @@ Everything else is in the [release notes](https://github.com/ahmetselmancloud/de
 | **828,000 functions** | and 4.7 million references indexed from one 365 MB file, `msedge.dll`. The function list is ready in about 5 seconds, the full scan in under 50 |
 | **99.2%** | of the imports between the 135 programs and DLLs of Git for Windows traced from the function that calls to the function it reaches (14,671 of 14,789) |
 | **0.5 seconds** | to index the old zlib and compare 306 functions with the new one |
-| **391 tests** | run before the release: 359 in JavaScript, 32 in Rust |
+| **406 tests** | run before the release: 374 in JavaScript, 32 in Rust |
 
 <sub>Measured on one Windows 11 PC; your times will differ. The 60 questions test the index, not the AI model. You can repeat that test with <code>npm run eval</code>.</sub>
 
@@ -113,7 +127,7 @@ Pseudocode needs [Ghidra](https://github.com/NationalSecurityAgency/ghidra); wit
 
 ### Option A: Download the release
 
-1. Download `Decompile-Studio-v2.0.1-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/decompile-studio/releases/latest) (you can verify the archive against `SHA256SUMS.txt`).
+1. Download `Decompile-Studio-v2.0.5-win32-x64.zip` from the [latest release](https://github.com/ahmetselmancloud/decompile-studio/releases/latest) (you can verify the archive against `SHA256SUMS.txt`).
 2. Extract the archive.
 3. Run `Decompile Studio.exe`. The build is not code-signed, so Windows SmartScreen may warn you.
 
@@ -127,7 +141,7 @@ npm run build:core   # needs Rust; builds native/rea-core
 npm start
 ```
 
-Run the test suite (359 automated JS tests + 32 Rust tests) and build a package:
+Run the test suite (374 automated JS tests + 32 Rust tests) and build a package:
 
 ```bash
 cargo test --manifest-path native/rea-core/Cargo.toml
